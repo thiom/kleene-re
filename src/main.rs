@@ -94,8 +94,10 @@ fn run(config: Config) -> MyResult<()> {
     }
 
     let regex = Regex::new(config.regex.to_string())?;
-    writeln!(out, "Regex read successfully")?;
     let interactive = stdin().is_terminal();
+    if interactive {
+        writeln!(out, "Regex read successfully")?;
+    }
     test_strings(
         &regex,
         &config.regex,
@@ -112,6 +114,9 @@ fn run(config: Config) -> MyResult<()> {
 /// terminal), two empty lines in a row also stop it, so the user can quit
 /// without Ctrl-D. Piped input is always read to the end, so blank lines in
 /// a file of test strings are just tested as empty strings.
+///
+/// Prompts are only written when `interactive`, so piped output is exactly
+/// one ACCEPT or REJECT per input line.
 fn test_strings(
     regex: &Regex,
     regex_text: &str,
@@ -121,12 +126,14 @@ fn test_strings(
 ) -> MyResult<()> {
     let mut empty_strings = 0;
     loop {
-        writeln!(
-            out,
-            "\nGive a string (two consecutive empty strings will exit the program)"
-        )?;
-        writeln!(out, "Regular expression is: {}", regex_text)?;
-        out.flush()?;
+        if interactive {
+            writeln!(
+                out,
+                "\nGive a string (two consecutive empty strings will exit the program)"
+            )?;
+            writeln!(out, "Regular expression is: {}", regex_text)?;
+            out.flush()?;
+        }
         // Read raw bytes: read_line() fails on invalid UTF-8. Invalid bytes
         // become U+FFFD, which is not ASCII, so the line gets the usual
         // non-ASCII warning below
@@ -215,6 +222,34 @@ mod tests {
             assert_eq!(answers("a", "a\nb", interactive), ["ACCEPT", "REJECT"]);
             assert!(answers("a", "", interactive).is_empty());
         }
+    }
+
+    /// Everything `test_strings` writes for `input`
+    fn output(input: &str, interactive: bool) -> String {
+        let compiled = Regex::new("a".to_string()).unwrap();
+        let mut out = Vec::new();
+        test_strings(
+            &compiled,
+            "a",
+            &mut Cursor::new(input),
+            &mut out,
+            interactive,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn piped_output_is_only_the_answers() {
+        assert_eq!(output("a\nb\n", false), "ACCEPT\nREJECT\n");
+    }
+
+    #[test]
+    fn interactive_output_has_prompts() {
+        let text = output("a\n", true);
+        assert!(text.contains("Give a string"));
+        assert!(text.contains("Regular expression is: a"));
+        assert!(text.contains("ACCEPT"));
     }
 
     #[test]

@@ -138,8 +138,17 @@ Strings can also be piped in, one per line:
 printf 'a\nabc\nb\n' | ./target/release/kleene-re 'a(b|c)*'
 ```
 
-This prints one answer per line, here `ACCEPT`, `ACCEPT` and `REJECT`, and
-the program ends with the input. With piped input, empty lines don't end the
+This prints only the answers, one per line:
+
+```
+ACCEPT
+ACCEPT
+REJECT
+```
+
+The start-up line and the prompts are only shown in a terminal, so the
+output can be used directly by other programs. The program ends with the
+input. With piped input, empty lines don't end the
 program: every line, including empty ones, is tested, so a file of test
 strings is always read to the end. A last line without a newline is tested
 too.

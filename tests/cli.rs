@@ -46,13 +46,7 @@ fn too_deep_nesting_goes_to_stderr_with_exit_code_1() {
 
 #[test]
 fn escaped_backslash_matches_a_backslash() {
-    cli()
-        .arg("a\\\\")
-        .write_stdin("a\\\n\n\n")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Regex read successfully"))
-        .stdout(predicate::str::contains("ACCEPT"));
+    assert_eq!(answers("a\\\\", "a\\\na\n"), ["ACCEPT", "REJECT"]);
 }
 
 #[test]
@@ -207,7 +201,7 @@ fn closed_output_pipe_ends_quietly() {
     let output = child.wait_with_output().unwrap();
     writer.join().unwrap();
 
-    assert_eq!(first_line, "Regex read successfully\n");
+    assert_eq!(first_line, "ACCEPT\n");
     assert!(output.status.success(), "{:?}", output.status);
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
@@ -220,6 +214,16 @@ fn spaces_at_the_ends_of_the_regex_are_kept() {
     assert_eq!(answers("a\\ ", "a \na\n"), ["ACCEPT", "REJECT"]);
     // a regex of only spaces
     assert_eq!(answers("  ", "  \n \n"), ["ACCEPT", "REJECT"]);
+}
+
+#[test]
+fn piped_output_is_one_answer_per_line() {
+    cli()
+        .arg("a(b|c)*")
+        .write_stdin("a\nabc\nb\n\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nACCEPT\nREJECT\nREJECT\n");
 }
 
 #[test]
