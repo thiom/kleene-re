@@ -218,8 +218,8 @@ classDiagram
 
     class Regex {
         -dfa: DFA
-        +new(regex: String) Result~Regex~
-        +matches(string: String) Result~bool~
+        +new(regex: &str) Result~Regex~
+        +matches(string: &str) Result~bool~
     }
 
     class TokenType {

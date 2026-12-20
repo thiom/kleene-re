@@ -52,9 +52,10 @@ impl NFA {
         let transition_set = move |set: HashSet<i32>, character: u8| {
             let mut result = HashSet::<i32>::new();
             for state in set {
-                match self.find_transitions(state, Some(character)) {
-                    Ok(set) => result = &result | &set,
-                    Err(_) => continue,
+                // Add to the result in place; `&result | &set` would build a
+                // new set for every NFA state
+                if let Ok(targets) = self.find_transitions(state, Some(character)) {
+                    result.extend(targets);
                 }
             }
             self.transform_transitions(result)

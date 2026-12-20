@@ -228,11 +228,16 @@ mod tests {
         let regex = "b|c".to_string();
         let scanner = Scanner::new(regex);
         let mut parser = Parser::new(scanner);
-        //parser.eat(TokenType::Union);
         let node = parser.subexpr().unwrap();
         match node {
-            Node::Union(_) => assert!(true),
-            _ => assert!(false),
+            Node::Union(alternatives) => assert!(matches!(
+                alternatives.as_slice(),
+                [
+                    Node::Character { character: b'b' },
+                    Node::Character { character: b'c' }
+                ]
+            )),
+            other => panic!("expected a union, got {:?}", other),
         }
     }
 
@@ -243,8 +248,14 @@ mod tests {
         let mut parser = Parser::new(scanner);
         let node = parser.subseq().unwrap();
         match node {
-            Node::Concat(_) => assert!(true),
-            _ => assert!(false),
+            Node::Concat(items) => assert!(matches!(
+                items.as_slice(),
+                [
+                    Node::Character { character: b'a' },
+                    Node::Character { character: b'b' }
+                ]
+            )),
+            other => panic!("expected a concatenation, got {:?}", other),
         }
     }
 
@@ -254,10 +265,11 @@ mod tests {
         let scanner = Scanner::new(regex);
         let mut parser = Parser::new(scanner);
         let node = parser.seq().unwrap();
-        match node {
-            Node::Character { character: _ } => assert!(true),
-            _ => assert!(false),
-        }
+        assert!(
+            matches!(node, Node::Character { character: b'a' }),
+            "{:?}",
+            node
+        );
     }
 
     #[test]
@@ -276,12 +288,12 @@ mod tests {
         let scanner = Scanner::new(regex);
         let mut parser = Parser::new(scanner);
         let node = parser.star().unwrap();
-        let mut correct = false;
         match node {
-            Node::Star { operand: _ } => correct = true,
-            _ => assert!(false),
+            Node::Star { operand } => {
+                assert!(matches!(*operand, Node::Character { character: b'c' }))
+            }
+            other => panic!("expected a star, got {:?}", other),
         }
-        assert!(correct);
     }
 
     #[test]
@@ -306,10 +318,13 @@ mod tests {
         let scanner = Scanner::new(regex);
         let mut parser = Parser::new(scanner);
         let node = parser.factor().unwrap();
-        match node {
-            Node::Character { character: _ } => assert!(true),
-            _ => assert!(false),
-        }
+        assert!(
+            matches!(node, Node::Character { character: b'a' }),
+            "{:?}",
+            node
+        );
+        // factor() reads only the 'a' and stops at the '|'
+        assert_eq!(parser.current_token.type_, TokenType::Union);
     }
 
     #[test]

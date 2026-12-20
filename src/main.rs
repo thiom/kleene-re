@@ -93,7 +93,7 @@ fn run(config: Config) -> MyResult<()> {
         return Ok(());
     }
 
-    let regex = Regex::new(config.regex.to_string())?;
+    let regex = Regex::new(&config.regex)?;
     let interactive = stdin().is_terminal();
     if interactive {
         writeln!(out, "Regex read successfully")?;
@@ -161,7 +161,7 @@ fn test_strings(
             break;
         }
 
-        match regex.matches(string) {
+        match regex.matches(&string) {
             Ok(true) => writeln!(out, "ACCEPT")?,
             Ok(false) => writeln!(out, "REJECT")?,
             // A warning, not an answer: stdout only gets answers
@@ -180,7 +180,7 @@ mod tests {
 
     /// The answers `test_strings` gives for `input`
     fn answers(regex: &str, input: &str, interactive: bool) -> Vec<String> {
-        let compiled = Regex::new(regex.to_string()).unwrap();
+        let compiled = Regex::new(regex).unwrap();
         let mut out = Vec::new();
         test_strings(
             &compiled,
@@ -226,7 +226,7 @@ mod tests {
 
     /// Everything `test_strings` writes for `input`
     fn output(input: &str, interactive: bool) -> String {
-        let compiled = Regex::new("a".to_string()).unwrap();
+        let compiled = Regex::new("a").unwrap();
         let mut out = Vec::new();
         test_strings(
             &compiled,
