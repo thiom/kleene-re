@@ -617,6 +617,59 @@ fn operations_cannot_be_combined_with_print_tokens() {
 }
 
 #[test]
+fn count_strings_of_a_length() {
+    for (args, expected) in [
+        (vec!["(a|b)*", "--count", "10"], "1024\n"),
+        // 2^100: exact, far beyond 64-bit numbers
+        (
+            vec!["(a|b)*", "-c", "100"],
+            "1267650600228229401496703205376\n",
+        ),
+        (vec!["a(b|c)*", "-c", "0"], "0\n"),
+        // complements count every ASCII character: 128^2 - 1
+        (vec!["a*", "--not", "-c", "2"], "16383\n"),
+        // no "aa": the Fibonacci numbers
+        (
+            vec!["(a|b)*", "-m", "(a|b)*aa(a|b)*", "-c", "20"],
+            "17711\n",
+        ),
+    ] {
+        cli().args(&args).assert().success().stdout(expected);
+    }
+}
+
+#[test]
+fn count_all_strings() {
+    cli()
+        .args(["colo(u|)r", "--count", "all"])
+        .assert()
+        .success()
+        .stdout("2\n");
+    cli()
+        .args(["a*", "--count", "all"])
+        .assert()
+        .success()
+        .stdout("infinite\n");
+    cli()
+        .args(["a", "--and", "b", "--count", "all"])
+        .assert()
+        .success()
+        .stdout("0\n");
+}
+
+#[test]
+fn count_arguments_are_checked() {
+    for bad in ["x", "-1", "1.5", "ALL"] {
+        cli().args(["a", "-c", bad]).assert().code(2).stdout("");
+    }
+    cli()
+        .args(["a", "-c", "2", "-n", "2"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

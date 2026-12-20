@@ -1,6 +1,7 @@
 //! Operations on languages, built on their complete DFAs (`Automaton`)
 
 use crate::automaton::Automaton;
+use crate::natural::Natural;
 use std::collections::{HashMap, VecDeque};
 
 /// The order in which characters are tried and listed: printable characters
@@ -105,6 +106,70 @@ fn list_strings_of_length(
             }
         }
     }
+}
+
+/// How many characters each column of `automaton` stands for: 1 for a
+/// character's own column, all the rest for the "other" column
+fn column_weights(automaton: &Automaton) -> Vec<u32> {
+    let mut weights = vec![1; automaton.symbols.len()];
+    if automaton.symbols.len() < 128 {
+        weights.push(128 - automaton.symbols.len() as u32);
+    }
+    weights
+}
+
+/// One step of counting: given, for every state, the number of strings of
+/// length k that lead from it to acceptance, the numbers for length k + 1.
+/// A string of length k + 1 is a first character (each column counts once
+/// per character it stands for) followed by a string of length k
+fn count_one_more(automaton: &Automaton, weights: &[u32], counts: &[Natural]) -> Vec<Natural> {
+    automaton
+        .transitions
+        .iter()
+        .map(|row| {
+            let mut total = Natural::zero();
+            for (column, &target) in row.iter().enumerate() {
+                total.add_scaled(&counts[target], weights[column]);
+            }
+            total
+        })
+        .collect()
+}
+
+/// The number of strings of exactly `length` characters in the language.
+/// O(length · states · columns) big-number additions
+pub fn count_strings(automaton: &Automaton, length: usize) -> Natural {
+    let weights = column_weights(automaton);
+    let mut counts: Vec<Natural> = automaton
+        .accepting
+        .iter()
+        .map(|&accepting| Natural::from(accepting as u64))
+        .collect();
+    for _ in 0..length {
+        counts = count_one_more(automaton, &weights, &counts);
+    }
+    counts.swap_remove(Automaton::START)
+}
+
+/// The number of strings in the whole language, or `None` if it is
+/// infinite. A finite language has no string longer than the number of
+/// states, so summing the counts up to that length is enough
+pub fn count_all_strings(automaton: &Automaton) -> Option<Natural> {
+    if automaton.is_infinite() {
+        return None;
+    }
+    let weights = column_weights(automaton);
+    let mut counts: Vec<Natural> = automaton
+        .accepting
+        .iter()
+        .map(|&accepting| Natural::from(accepting as u64))
+        .collect();
+    let mut total = Natural::zero();
+    for _ in 0..=automaton.len() {
+        total.add_scaled(&counts[Automaton::START], 1);
+        counts = count_one_more(automaton, &weights, &counts);
+    }
+    Some(total)
 }
 
 /// A string that one language contains and the other does not
@@ -336,6 +401,98 @@ mod tests {
             for pair in listed.windows(2) {
                 let key = |s: &String| (s.len(), s.clone());
                 assert!(key(&pair[0]) < key(&pair[1]), "{} {:?}", regex, pair);
+            }
+        }
+    }
+
+    fn count(regex: &str, length: usize) -> String {
+        count_strings(&automaton(regex), length).to_string()
+    }
+
+    #[test]
+    fn counts_of_simple_languages() {
+        assert_eq!(count("(a|b)*", 0), "1");
+        assert_eq!(count("(a|b)*", 10), "1024");
+        // 2^100, far beyond u64
+        assert_eq!(count("(a|b)*", 100), "1267650600228229401496703205376");
+        assert_eq!(count("a(b|c)*", 0), "0");
+        assert_eq!(count("a(b|c)*", 4), "8");
+        assert_eq!(count("colo(u|)r", 5), "1");
+        assert_eq!(count("colo(u|)r", 7), "0");
+    }
+
+    #[test]
+    fn counts_follow_fibonacci_without_aa() {
+        // strings of a's and b's without "aa": Fib(n + 2)
+        let no_aa = automaton("(a|b)*").product(&automaton("(a|b)*aa(a|b)*"), Combine::Minus);
+        let counts: Vec<String> = (0..10)
+            .map(|n| count_strings(&no_aa, n).to_string())
+            .collect();
+        assert_eq!(
+            counts,
+            ["1", "2", "3", "5", "8", "13", "21", "34", "55", "89"]
+        );
+    }
+
+    #[test]
+    fn counts_include_every_ascii_character() {
+        // the complement of a*: all 128^n strings except "aaa…a"
+        let not_a_star = automaton("a*").complement();
+        assert_eq!(count_strings(&not_a_star, 0).to_string(), "0");
+        assert_eq!(count_strings(&not_a_star, 1).to_string(), "127");
+        assert_eq!(count_strings(&not_a_star, 2).to_string(), "16383");
+        // and 128^20 - 1
+        assert_eq!(
+            count_strings(&not_a_star, 20).to_string(),
+            "1393796574908163946345982392040522594123775"
+        );
+    }
+
+    #[test]
+    fn counting_whole_languages() {
+        let all = |regex: &str| count_all_strings(&automaton(regex)).map(|n| n.to_string());
+        assert_eq!(all("colo(u|)r").as_deref(), Some("2"));
+        assert_eq!(all("(a|b)(a|b)(a|b)").as_deref(), Some("8"));
+        assert_eq!(all("").as_deref(), Some("1"));
+        assert_eq!(all("a*"), None);
+        let nothing = automaton("a").product(&automaton("b"), Combine::And);
+        assert_eq!(
+            count_all_strings(&nothing)
+                .map(|n| n.to_string())
+                .as_deref(),
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn counts_agree_with_brute_force_on_random_regexes() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(27);
+        let pieces = ["a", "b", "(a|b)", "(ab)*", "a*", "(b|())", "(a|bb)*"];
+        for _ in 0..200 {
+            let regex: String = (0..rng.gen_range(1..5))
+                .map(|_| pieces[rng.gen_range(0..pieces.len())])
+                .collect();
+            let compiled = automaton(&regex);
+            // Brute force: try every string of a's and b's up to length 6
+            // (the regexes use no other characters, so no other string can
+            // be in the language)
+            for length in 0..=6 {
+                let expected = (0..1u32 << length)
+                    .filter(|bits| {
+                        let string: Vec<u8> = (0..length)
+                            .map(|i| if bits >> i & 1 == 1 { b'b' } else { b'a' })
+                            .collect();
+                        compiled.accepts(&string)
+                    })
+                    .count();
+                assert_eq!(
+                    count_strings(&compiled, length).to_string(),
+                    expected.to_string(),
+                    "{} length {}",
+                    regex,
+                    length
+                );
             }
         }
     }

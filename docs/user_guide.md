@@ -43,6 +43,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-m`, `--minus REGEX2` | Language operation: leave out strings REGEX2 accepts; can be repeated (section 10) |
 | `--not` | Language operation: take every ASCII string REGEX does *not* accept (section 10) |
 | `--empty` | Check whether the language is empty and exit (section 10) |
+| `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -333,8 +334,8 @@ of REGEX and other regexes:
 The language is REGEX (complemented first if `--not` is given), intersected
 with every `--and`, minus every `--minus`; `--and` and `--minus` can be
 repeated, in any order. **Every other mode then works on this language**:
-testing strings, `--examples`, `--equiv`, `--stats` and `--graph dfa` or
-`min-dfa`. (`--graph nfa` is not available, since a combined language is
+testing strings, `--examples`, `--equiv`, `--stats`, `--count` and
+`--graph dfa` or `min-dfa`. (`--graph nfa` is not available, since a combined language is
 built directly as a DFA.)
 
 Strings of `a`s and `b`s without `aa`, and a check that a regex for them is
@@ -390,7 +391,40 @@ $ kleene-re 'ab*' --and 'b*a' --minus 'a' --empty
 EMPTY
 ```
 
-## 11. Error messages
+## 11. Counting strings
+
+`--count N` prints how many strings of exactly N characters the language
+has, and `--count all` how many it has in total (or `infinite`):
+
+```
+$ kleene-re '(a|b)*' --count 10
+1024
+
+$ kleene-re 'colo(u|)r' --count all
+2
+
+$ kleene-re 'a*' --count all
+infinite
+```
+
+The numbers are exact, however large: `kleene-re '(a|b)*' --count 100`
+prints all 31 digits of 2¹⁰⁰. Counting works on combined languages too,
+which gives some classic results. Strings of `a`s and `b`s without `aa`
+are counted by the Fibonacci numbers:
+
+```
+$ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --count 20
+17711
+```
+
+Every ASCII character counts, as everywhere else: `kleene-re 'a*' --not
+--count 2` is 16383, which is all 128² two-character strings except `aa`.
+
+Counting up to a few thousand characters is instant. Very long lengths
+take longer because the numbers themselves get long: length 100,000 for a
+complement (a 210,000-digit number) takes about 15 seconds.
+
+## 12. Error messages
 
 | Message | Cause |
 | --- | --- |
@@ -404,6 +438,7 @@ EMPTY
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
 | `REGEX2: …`, `--and: …`, `--minus: …` | Any of the regex errors above, in the regex given to that option |
 | `--graph nfa is not available with --and, --minus or --not: …` | A combined language has no NFA; use `--graph dfa` |
+| `--count needs a length or 'all', not '…'` | `--count` was given something other than a whole number ≥ 0 or `all` |
 | `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |
 
 Positions count characters from 1. A parsing error also shows the regex

@@ -3,6 +3,7 @@ mod automaton;
 mod dfa;
 mod graph;
 mod language;
+mod natural;
 mod nfa;
 mod nfa_fragment;
 mod parser;
@@ -47,6 +48,15 @@ pub struct Config {
     not: bool,
     /// Check whether the language is empty (--empty)
     empty: bool,
+    /// Count the strings of one length, or all of them (--count)
+    count: Option<Count>,
+}
+
+/// What --count counts
+#[derive(Debug, PartialEq)]
+enum Count {
+    Length(usize),
+    All,
 }
 
 impl Config {
@@ -214,6 +224,22 @@ fn get_args() -> MyResult<Config> {
                 .help("Checks whether the language is empty; if not, prints its shortest string"),
         )
         .arg(
+            Arg::with_name("count")
+                .short("c")
+                .long("count")
+                .value_name("N|all")
+                .takes_value(true)
+                .conflicts_with_all(&[
+                    "print_tokens",
+                    "equiv",
+                    "examples",
+                    "graph",
+                    "stats",
+                    "empty",
+                ])
+                .help("Counts the strings of length N in the language, or all of them"),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -272,6 +298,15 @@ fn get_args() -> MyResult<Config> {
         minus: values(&matches, "minus"),
         not: matches.is_present("not"),
         empty: matches.is_present("empty"),
+        count: match matches.value_of("count") {
+            None => None,
+            Some("all") => Some(Count::All),
+            Some(n) => {
+                Some(Count::Length(n.parse().map_err(|_| {
+                    format!("--count needs a length or 'all', not '{}'", n)
+                })?))
+            }
+        },
     })
 }
 
@@ -313,6 +348,19 @@ fn run(config: Config) -> MyResult<i32> {
     }
     if config.empty {
         return check_empty(&language_of(&config, &regex)?, &mut out);
+    }
+    if let Some(count) = &config.count {
+        let language = language_of(&config, &regex)?;
+        match count {
+            Count::Length(length) => {
+                writeln!(out, "{}", language::count_strings(&language, *length))?
+            }
+            Count::All => match language::count_all_strings(&language) {
+                Some(total) => writeln!(out, "{}", total)?,
+                None => writeln!(out, "infinite")?,
+            },
+        }
+        return Ok(EXIT_OK);
     }
     if let Some(automaton) = &config.graph {
         let (graph, name) = match automaton.as_str() {
@@ -639,6 +687,7 @@ mod tests {
             minus: minus.iter().map(|s| s.to_string()).collect(),
             not,
             empty: false,
+            count: None,
         }
     }
 
