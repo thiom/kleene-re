@@ -1,22 +1,38 @@
-//! A complete, explicit DFA of a regex, for the operations that need to see
-//! the whole automaton at once (listing strings, exporting, minimising,
-//! counting). Matching does not need it: it uses the lazy DFA directly.
+//! A complete, explicit DFA, for the operations that need to see the whole
+//! automaton at once (listing strings, exporting, minimising, combining
+//! languages). Matching a plain regex does not need it: it uses the lazy DFA.
 
 use crate::dfa::{StateId, DFA};
 use crate::regex::Regex;
 use std::collections::HashMap;
 
-/// Every DFA state reachable from the start, numbered 0.. in breadth-first
-/// order (0 is the start), with all transitions on the regex's alphabet.
-/// Characters outside the alphabet always lead to the dead state and are
-/// left out.
+/// How many characters there are: the program works on ASCII
+const ASCII: usize = 128;
+
+/// A complete DFA over all ASCII characters: every DFA state reachable from
+/// the start, numbered 0.. in breadth-first order (0 is the start).
+///
+/// The columns of the transition table are the characters in `symbols`, in
+/// ASCII order, followed by one more column, "other", that stands for every
+/// ASCII character not in `symbols` (they all behave the same). If `symbols`
+/// already has all 128 characters there is no "other" column.
 #[derive(Debug, PartialEq)]
 pub struct Automaton {
-    /// The characters of the regex, in ASCII order
+    /// The characters with a column of their own, in ASCII order
     pub symbols: Vec<u8>,
-    /// transitions[state][i] = state reached with symbols[i]
+    /// transitions[state][column] = the state reached with that column's
+    /// character(s)
     pub transitions: Vec<Vec<usize>>,
     pub accepting: Vec<bool>,
+}
+
+/// How a product automaton combines the answers of its two parts
+#[derive(Clone, Copy, Debug)]
+pub enum Combine {
+    /// Intersection: both accept
+    And,
+    /// Difference: the first accepts, the second does not
+    Minus,
 }
 
 impl Automaton {
@@ -27,6 +43,10 @@ impl Automaton {
     pub fn new(regex: &Regex) -> Self {
         let dfa = regex.dfa();
         let symbols: Vec<u8> = regex.alphabet().iter().copied().collect();
+        // Every character outside the regex leads to the dead state; any one
+        // of them computes the "other" column
+        let stand_in = (0..ASCII as u8).find(|c| !regex.alphabet().contains(c));
+        let columns: Vec<u8> = symbols.iter().copied().chain(stand_in).collect();
         let mut number: HashMap<StateId, usize> = HashMap::from([(DFA::START, 0)]);
         let mut order = vec![DFA::START];
         let mut transitions = Vec::new();
@@ -34,7 +54,7 @@ impl Automaton {
         while next_to_visit < order.len() {
             let state = order[next_to_visit];
             next_to_visit += 1;
-            let row = symbols
+            let row = columns
                 .iter()
                 .map(|&symbol| {
                     let target = dfa.next_state(state, symbol);
@@ -47,6 +67,105 @@ impl Automaton {
             transitions.push(row);
         }
         let accepting = order.iter().map(|&state| dfa.is_accepting(state)).collect();
+        Automaton {
+            symbols,
+            transitions,
+            accepting,
+        }
+    }
+
+    /// Is there an "other" column (some ASCII character without its own)?
+    #[cfg(test)]
+    pub fn has_other(&self) -> bool {
+        self.symbols.len() < ASCII
+    }
+
+    /// The column that `character` (ASCII) belongs to
+    pub fn column_of(&self, character: u8) -> usize {
+        self.symbols
+            .binary_search(&character)
+            .unwrap_or(self.symbols.len())
+    }
+
+    /// Does the automaton accept `input` (ASCII)?
+    pub fn accepts(&self, input: &[u8]) -> bool {
+        let mut state = Automaton::START;
+        for &byte in input {
+            state = self.transitions[state][self.column_of(byte)];
+        }
+        self.accepting[state]
+    }
+
+    /// The same automaton with a column for each of `symbols`, which must
+    /// include all of `self.symbols` (in ASCII order). Characters that move
+    /// from "other" to a column of their own get a copy of the "other" column
+    pub fn with_symbols(&self, symbols: &[u8]) -> Automaton {
+        let other = symbols.len() < ASCII;
+        let transitions = self
+            .transitions
+            .iter()
+            .map(|row| {
+                let mut new_row: Vec<usize> =
+                    symbols.iter().map(|&c| row[self.column_of(c)]).collect();
+                if other {
+                    new_row.push(row[self.symbols.len()]);
+                }
+                new_row
+            })
+            .collect();
+        Automaton {
+            symbols: symbols.to_vec(),
+            transitions,
+            accepting: self.accepting.clone(),
+        }
+    }
+
+    /// The complement: every ASCII string this automaton rejects. The
+    /// automaton is complete, so swapping accepting and rejecting is enough
+    pub fn complement(&self) -> Automaton {
+        Automaton {
+            symbols: self.symbols.clone(),
+            transitions: self.transitions.clone(),
+            accepting: self.accepting.iter().map(|&a| !a).collect(),
+        }
+    }
+
+    /// The product automaton: its states are pairs (state of `self`, state of
+    /// `other`), both read the same characters, and `combine` decides from
+    /// the two answers whether a pair accepts. Only pairs reachable from the
+    /// start are built, numbered breadth-first
+    pub fn product(&self, other: &Automaton, combine: Combine) -> Automaton {
+        let mut symbols: Vec<u8> = self.symbols.iter().chain(&other.symbols).copied().collect();
+        symbols.sort();
+        symbols.dedup();
+        let (a, b) = (self.with_symbols(&symbols), other.with_symbols(&symbols));
+
+        let start = (Automaton::START, Automaton::START);
+        let mut number: HashMap<(usize, usize), usize> = HashMap::from([(start, 0)]);
+        let mut order = vec![start];
+        let mut transitions = Vec::new();
+        let mut next_to_visit = 0;
+        while next_to_visit < order.len() {
+            let (p, q) = order[next_to_visit];
+            next_to_visit += 1;
+            let row = (0..a.transitions[p].len())
+                .map(|column| {
+                    let target = (a.transitions[p][column], b.transitions[q][column]);
+                    *number.entry(target).or_insert_with(|| {
+                        order.push(target);
+                        order.len() - 1
+                    })
+                })
+                .collect();
+            transitions.push(row);
+        }
+        let accepting = order
+            .iter()
+            .map(|&(p, q)| match combine {
+                Combine::And => a.accepting[p] && b.accepting[q],
+                Combine::Minus => a.accepting[p] && !b.accepting[q],
+            })
+            .collect();
         Automaton {
             symbols,
             transitions,
@@ -72,7 +191,7 @@ impl Automaton {
     /// identical minimal automata.
     pub fn minimized(&self) -> Automaton {
         let n = self.len();
-        let k = self.symbols.len();
+        let k = self.transitions.first().map_or(0, |row| row.len());
         // predecessors[c][t] = states that go to t with symbols[c]
         let mut predecessors = vec![vec![Vec::new(); n]; k];
         for (state, row) in self.transitions.iter().enumerate() {
@@ -336,13 +455,15 @@ mod tests {
     #[test]
     fn minimal_sizes() {
         let cases = [
-            // (regex, states of the minimal DFA, of which dead)
-            ("(a|b)*", 1, 0),
-            ("a*", 1, 0),
+            // (regex, states of the minimal DFA, of which dead). The DFAs
+            // are complete over all of ASCII, so any character outside the
+            // regex leads to a dead state
+            ("(a|b)*", 2, 1),
+            ("a*", 2, 1),
             ("a(b|c)*", 3, 1),
-            ("(a|b)*abb", 4, 0), // the classic textbook example
+            ("(a|b)*abb", 5, 1), // the classic textbook example, plus dead
             ("ab|ac", 4, 1),
-            ("", 1, 0),
+            ("", 2, 1),
             ("x", 3, 1),
         ];
         for (regex, states, dead) in cases {
@@ -354,17 +475,24 @@ mod tests {
 
     #[test]
     fn minimisation_merges_equivalent_states() {
-        // the subset construction gives (a|b)* three states that behave alike
+        // the subset construction gives (a|b)* three states that behave
+        // alike (plus the dead state)
         let dfa = automaton("(a|b)*");
-        assert_eq!(dfa.len(), 3);
-        assert_eq!(dfa.minimized().len(), 1);
+        assert_eq!(dfa.len(), 4);
+        assert_eq!(dfa.minimized().len(), 2);
     }
 
     #[test]
     fn nth_character_from_the_end_needs_2_to_the_n_states() {
         for n in 1..=5 {
             let regex = format!("(a|b)*a{}", "(a|b)".repeat(n - 1));
-            assert_eq!(automaton(&regex).minimized().len(), 1 << n, "n = {}", n);
+            // 2^n live states, plus the dead state for other characters
+            assert_eq!(
+                automaton(&regex).minimized().len(),
+                (1 << n) + 1,
+                "n = {}",
+                n
+            );
         }
     }
 

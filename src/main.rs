@@ -10,7 +10,7 @@ mod regex;
 mod scanner;
 mod tokens;
 
-use crate::automaton::Automaton;
+use crate::automaton::{Automaton, Combine};
 use crate::parser::Parser;
 use crate::regex::Regex;
 use crate::scanner::Scanner;
@@ -40,6 +40,59 @@ pub struct Config {
     format: String,
     /// Print the sizes of the automata (--stats)
     stats: bool,
+    /// Language operations: L = REGEX (complemented if `not`) ∩ each of
+    /// `and` ∖ each of `minus`
+    and: Vec<String>,
+    minus: Vec<String>,
+    not: bool,
+    /// Check whether the language is empty (--empty)
+    empty: bool,
+}
+
+impl Config {
+    /// Is the language more than REGEX itself?
+    fn combined(&self) -> bool {
+        self.not || !self.and.is_empty() || !self.minus.is_empty()
+    }
+
+    /// The line shown above each prompt in a terminal
+    fn description(&self) -> String {
+        if !self.combined() {
+            return format!("Regular expression is: {}", self.regex);
+        }
+        let mut text = if self.not {
+            format!("Language is: NOT '{}'", self.regex)
+        } else {
+            format!("Language is: '{}'", self.regex)
+        };
+        for other in &self.and {
+            text += &format!(" AND '{}'", other);
+        }
+        for other in &self.minus {
+            text += &format!(" MINUS '{}'", other);
+        }
+        text
+    }
+}
+
+/// Anything that can answer whether a string is in a language
+trait Matcher {
+    fn matches(&self, string: &str) -> Result<bool, String>;
+}
+
+impl Matcher for Regex {
+    fn matches(&self, string: &str) -> Result<bool, String> {
+        Regex::matches(self, string)
+    }
+}
+
+impl Matcher for Automaton {
+    fn matches(&self, string: &str) -> Result<bool, String> {
+        if !string.is_ascii() {
+            return Err("Input string was not ascii".to_string());
+        }
+        Ok(self.accepts(string.as_bytes()))
+    }
 }
 
 fn main() {
@@ -119,6 +172,48 @@ fn get_args() -> MyResult<Config> {
                 .help("Prints the number of states of REGEX's NFA, DFA and minimal DFA"),
         )
         .arg(
+            Arg::with_name("and")
+                .short("a")
+                .long("and")
+                .value_name("REGEX2")
+                .takes_value(true)
+                .multiple(true)
+                .number_of_values(1)
+                .allow_hyphen_values(true)
+                .conflicts_with("print_tokens")
+                .help(
+                    "Language operation: only strings that REGEX2 also accepts (can be repeated)",
+                ),
+        )
+        .arg(
+            Arg::with_name("minus")
+                .short("m")
+                .long("minus")
+                .value_name("REGEX2")
+                .takes_value(true)
+                .multiple(true)
+                .number_of_values(1)
+                .allow_hyphen_values(true)
+                .conflicts_with("print_tokens")
+                .help(
+                    "Language operation: leave out strings that REGEX2 accepts (can be repeated)",
+                ),
+        )
+        .arg(
+            Arg::with_name("not")
+                .long("not")
+                .takes_value(false)
+                .conflicts_with("print_tokens")
+                .help("Language operation: every ASCII string that REGEX does not accept"),
+        )
+        .arg(
+            Arg::with_name("empty")
+                .long("empty")
+                .takes_value(false)
+                .conflicts_with_all(&["print_tokens", "equiv", "examples", "graph", "stats"])
+                .help("Checks whether the language is empty; if not, prints its shortest string"),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -135,9 +230,12 @@ fn get_args() -> MyResult<Config> {
              ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
              The whole string must match. In a terminal, two empty lines in a row\n\
              or Ctrl-D end the program; piped input is read to the end.\n\n\
+             LANGUAGE OPERATIONS:\n    \
+             The language is REGEX (complemented first with --not), intersected\n    \
+             with every --and and minus every --minus. Every mode works on it.\n\n\
              EXIT STATUS:\n    \
-             0  success; with --equiv: equivalent\n    \
-             1  with --equiv: not equivalent\n    \
+             0  success; with --equiv: equivalent; with --empty: empty\n    \
+             1  with --equiv: not equivalent; with --empty: not empty\n    \
              2  error, e.g. a syntax error in a regex\n\n\
              More: docs/user_guide.md",
         )
@@ -170,7 +268,16 @@ fn get_args() -> MyResult<Config> {
         graph: matches.value_of("graph").map(String::from),
         format: matches.value_of("format").unwrap_or("dot").to_string(),
         stats: matches.is_present("stats"),
+        and: values(&matches, "and"),
+        minus: values(&matches, "minus"),
+        not: matches.is_present("not"),
+        empty: matches.is_present("empty"),
     })
+}
+
+/// All values given to a repeatable option, in order
+fn values(matches: &clap::ArgMatches, name: &str) -> Vec<String> {
+    matches.values_of_lossy(name).unwrap_or_default()
 }
 
 /// Returns the exit status. Errors are returned, so main() prints them to
@@ -195,20 +302,31 @@ fn run(config: Config) -> MyResult<i32> {
 
     let regex = Regex::new(&config.regex)?;
     if let Some(other) = &config.equiv {
-        return compare(&regex, other, &mut out);
+        let language = language_of(&config, &regex)?;
+        return compare(&language, other, &mut out);
     }
     if let Some(limit) = config.examples {
-        return list_examples(&regex, limit, &mut out);
+        return list_examples(&language_of(&config, &regex)?, limit, &mut out);
     }
     if config.stats {
-        return print_stats(&regex, &config.regex, &mut out);
+        return print_stats(&config, &language_of(&config, &regex)?, &mut out);
+    }
+    if config.empty {
+        return check_empty(&language_of(&config, &regex)?, &mut out);
     }
     if let Some(automaton) = &config.graph {
         let (graph, name) = match automaton.as_str() {
+            "nfa" if config.combined() => {
+                return Err(
+                    "--graph nfa is not available with --and, --minus or --not: \
+                            the combined language is built as a DFA. Use --graph dfa"
+                        .into(),
+                )
+            }
             "nfa" => (graph::nfa_graph(&config.regex)?, "NFA"),
-            "dfa" => (graph::dfa_graph(&Automaton::new(&regex)), "DFA"),
+            "dfa" => (graph::dfa_graph(&language_of(&config, &regex)?), "DFA"),
             _ => (
-                graph::dfa_graph(&Automaton::new(&regex).minimized()),
+                graph::dfa_graph(&language_of(&config, &regex)?.minimized()),
                 "MinimalDFA",
             ),
         };
@@ -224,9 +342,18 @@ fn run(config: Config) -> MyResult<i32> {
     if interactive {
         writeln!(out, "Regex read successfully")?;
     }
+    // A plain regex is matched with its lazy DFA; a combined language needs
+    // the complete automaton
+    let combined;
+    let matcher: &dyn Matcher = if config.combined() {
+        combined = language_of(&config, &regex)?;
+        &combined
+    } else {
+        &regex
+    };
     test_strings(
-        &regex,
-        &config.regex,
+        matcher,
+        &config.description(),
         &mut stdin().lock(),
         &mut out,
         interactive,
@@ -234,13 +361,61 @@ fn run(config: Config) -> MyResult<i32> {
     Ok(EXIT_OK)
 }
 
+/// Compiles a regex given to an option; errors name the option
+fn compile(text: &str, option: &str) -> MyResult<Regex> {
+    if !text.is_ascii() {
+        return Err(format!(
+            "{}: Regular expression must contain valid ASCII characters only.",
+            option
+        )
+        .into());
+    }
+    Ok(Regex::new(text).map_err(|err| format!("{}: {}", option, err))?)
+}
+
+/// The language the options describe, as a complete DFA: REGEX
+/// (complemented if --not), intersected with each --and, minus each --minus
+fn language_of(config: &Config, regex: &Regex) -> MyResult<Automaton> {
+    let mut language = Automaton::new(regex);
+    if config.not {
+        language = language.complement();
+    }
+    for other in &config.and {
+        let other = Automaton::new(&compile(other, "--and")?);
+        language = language.product(&other, Combine::And);
+    }
+    for other in &config.minus {
+        let other = Automaton::new(&compile(other, "--minus")?);
+        language = language.product(&other, Combine::Minus);
+    }
+    Ok(language)
+}
+
+/// --empty: prints EMPTY (exit status 0), or NOT EMPTY and the shortest
+/// string of the language (exit status 1)
+fn check_empty(language: &Automaton, out: &mut impl Write) -> MyResult<i32> {
+    match language::shortest_strings(language, 1).first() {
+        None => {
+            writeln!(out, "EMPTY")?;
+            Ok(EXIT_OK)
+        }
+        Some(string) => {
+            writeln!(out, "NOT EMPTY")?;
+            writeln!(out, "{:?} is in the language", string)?;
+            Ok(EXIT_NO)
+        }
+    }
+}
+
 /// --stats: the number of states of each automaton built from the regex.
-/// The DFAs are complete, so their counts include the dead state, if any
-fn print_stats(regex: &Regex, regex_text: &str, out: &mut impl Write) -> MyResult<i32> {
-    let nfa_states = graph::nfa_graph(regex_text)?.states;
-    let dfa = Automaton::new(regex);
+/// The DFAs are complete, so their counts include the dead state, if any.
+/// A combined language (--and, --minus, --not) has no NFA
+fn print_stats(config: &Config, dfa: &Automaton, out: &mut impl Write) -> MyResult<i32> {
     let minimal = dfa.minimized();
-    writeln!(out, "NFA:          {}", nfa_states)?;
+    if !config.combined() {
+        let nfa_states = graph::nfa_graph(&config.regex)?.states;
+        writeln!(out, "NFA:          {}", nfa_states)?;
+    }
     writeln!(
         out,
         "DFA:          {}",
@@ -266,8 +441,8 @@ fn with_dead(states: usize, dead: usize) -> String {
 /// --examples: prints the `limit` shortest strings of the language, one per
 /// line and quoted, so the empty string shows as "". Exit status 0, or 1 if
 /// the language has no strings at all
-fn list_examples(regex: &Regex, limit: usize, out: &mut impl Write) -> MyResult<i32> {
-    let strings = language::shortest_strings(regex, limit);
+fn list_examples(language: &Automaton, limit: usize, out: &mut impl Write) -> MyResult<i32> {
+    let strings = language::shortest_strings(language, limit);
     for string in &strings {
         writeln!(out, "{:?}", string)?;
     }
@@ -278,15 +453,12 @@ fn list_examples(regex: &Regex, limit: usize, out: &mut impl Write) -> MyResult<
     }
 }
 
-/// --equiv: compares the languages of `regex` and `other`. Prints EQUIVALENT
-/// (exit status 0), or NOT EQUIVALENT and the shortest string that only one
-/// of them accepts (exit status 1)
-fn compare(regex: &Regex, other: &str, out: &mut impl Write) -> MyResult<i32> {
-    if !other.is_ascii() {
-        return Err("REGEX2: Regular expression must contain valid ASCII characters only.".into());
-    }
-    let other = Regex::new(other).map_err(|err| format!("REGEX2: {}", err))?;
-    match language::shortest_difference(regex, &other) {
+/// --equiv: compares `language` with the language of `other`. Prints
+/// EQUIVALENT (exit status 0), or NOT EQUIVALENT and the shortest string
+/// that only one of them accepts (exit status 1)
+fn compare(language: &Automaton, other: &str, out: &mut impl Write) -> MyResult<i32> {
+    let other = Automaton::new(&compile(other, "REGEX2")?);
+    match language::shortest_difference(language, &other) {
         None => {
             writeln!(out, "EQUIVALENT")?;
             Ok(EXIT_OK)
@@ -320,8 +492,8 @@ fn compare(regex: &Regex, other: &str, out: &mut impl Write) -> MyResult<i32> {
 /// Prompts are only written when `interactive`, so piped output is exactly
 /// one ACCEPT or REJECT per input line.
 fn test_strings(
-    regex: &Regex,
-    regex_text: &str,
+    matcher: &dyn Matcher,
+    description: &str,
     input: &mut impl BufRead,
     out: &mut impl Write,
     interactive: bool,
@@ -333,7 +505,7 @@ fn test_strings(
                 out,
                 "\nGive a string (two consecutive empty strings will exit the program)"
             )?;
-            writeln!(out, "Regular expression is: {}", regex_text)?;
+            writeln!(out, "{}", description)?;
             out.flush()?;
         }
         // Read raw bytes: read_line() fails on invalid UTF-8. Invalid bytes
@@ -363,7 +535,7 @@ fn test_strings(
             break;
         }
 
-        match regex.matches(&string) {
+        match matcher.matches(&string) {
             Ok(true) => writeln!(out, "ACCEPT")?,
             Ok(false) => writeln!(out, "REJECT")?,
             // A warning, not an answer: stdout only gets answers
@@ -386,7 +558,7 @@ mod tests {
         let mut out = Vec::new();
         test_strings(
             &compiled,
-            regex,
+            &format!("Regular expression is: {}", regex),
             &mut Cursor::new(input),
             &mut out,
             interactive,
@@ -432,7 +604,7 @@ mod tests {
         let mut out = Vec::new();
         test_strings(
             &compiled,
-            "a",
+            "Regular expression is: a",
             &mut Cursor::new(input),
             &mut out,
             interactive,
@@ -452,6 +624,53 @@ mod tests {
         assert!(text.contains("Give a string"));
         assert!(text.contains("Regular expression is: a"));
         assert!(text.contains("ACCEPT"));
+    }
+
+    fn config(regex: &str, and: &[&str], minus: &[&str], not: bool) -> Config {
+        Config {
+            regex: regex.to_string(),
+            print_tokens: false,
+            equiv: None,
+            examples: None,
+            graph: None,
+            format: "dot".to_string(),
+            stats: false,
+            and: and.iter().map(|s| s.to_string()).collect(),
+            minus: minus.iter().map(|s| s.to_string()).collect(),
+            not,
+            empty: false,
+        }
+    }
+
+    #[test]
+    fn description_of_the_language() {
+        assert_eq!(
+            config("a*", &[], &[], false).description(),
+            "Regular expression is: a*"
+        );
+        assert_eq!(
+            config("a*", &["b", "c"], &["d"], true).description(),
+            "Language is: NOT 'a*' AND 'b' AND 'c' MINUS 'd'"
+        );
+    }
+
+    #[test]
+    fn language_of_combines_in_order() {
+        let c = config(
+            "(a|b|c)*",
+            &["(a|b|c)*a(a|b|c)*"],
+            &["(a|b|c)*c(a|b|c)*"],
+            false,
+        );
+        let language = language_of(&c, &Regex::new(&c.regex).unwrap()).unwrap();
+        assert!(language.accepts(b"ab"));
+        assert!(!language.accepts(b"ac")); // has c
+        assert!(!language.accepts(b"bb")); // no a
+                                           // --not applies to REGEX only, before the other operations
+        let c = config("a", &["(a|b)*"], &[], true);
+        let language = language_of(&c, &Regex::new(&c.regex).unwrap()).unwrap();
+        assert!(language.accepts(b"b") && language.accepts(b"aa") && language.accepts(b""));
+        assert!(!language.accepts(b"a") && !language.accepts(b"c"));
     }
 
     #[test]

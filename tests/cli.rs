@@ -456,7 +456,7 @@ fn stats_prints_the_sizes_of_the_automata() {
         .args(["(a|b)*", "-s"])
         .assert()
         .success()
-        .stdout("NFA:          6\nDFA:          3\nminimal DFA:  1\n");
+        .stdout("NFA:          6\nDFA:          4 (1 dead)\nminimal DFA:  2 (1 dead)\n");
 }
 
 #[test]
@@ -483,6 +483,133 @@ fn stats_cannot_be_combined_with_other_modes() {
         cli()
             .args(["a", "--stats"])
             .args(other)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
+/// No "aa" in a string of a's and b's: (a|b)* minus (a|b)*aa(a|b)*
+const NO_AA: [&str; 3] = ["(a|b)*", "--minus", "(a|b)*aa(a|b)*"];
+
+#[test]
+fn minus_changes_the_language_for_every_mode() {
+    cli()
+        .args(NO_AA)
+        .args(["-n", "6"])
+        .assert()
+        .success()
+        .stdout("\"\"\n\"a\"\n\"b\"\n\"ab\"\n\"ba\"\n\"bb\"\n");
+    cli()
+        .args(NO_AA)
+        .args(["--equiv", "(b|ab)*(a|)"])
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+    cli()
+        .args(NO_AA)
+        .write_stdin("abab\nbaab\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nREJECT\n");
+}
+
+#[test]
+fn stats_of_a_combined_language_have_no_nfa() {
+    cli()
+        .args(NO_AA)
+        .arg("--stats")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("DFA:"))
+        .stdout(predicate::str::contains("minimal DFA:  3 (1 dead)"));
+}
+
+#[test]
+fn and_and_not() {
+    // a's and b's with an even number of a's, ending in b
+    cli()
+        .args(["(aa)*b*", "--and", "(a|b)*b", "-n", "3"])
+        .assert()
+        .success()
+        .stdout("\"b\"\n\"bb\"\n\"aab\"\n");
+    // repeated --and: all of them must accept
+    cli()
+        .args([
+            "(a|b|c)*",
+            "-a",
+            "(a|b|c)*a(a|b|c)*",
+            "-a",
+            "(a|b|c)*c(a|b|c)*",
+            "-n",
+            "2",
+        ])
+        .assert()
+        .success()
+        .stdout("\"ac\"\n\"ca\"\n");
+    // everything that is not a*, printable characters first
+    cli()
+        .args(["a*", "--not", "-n", "2"])
+        .assert()
+        .success()
+        .stdout("\" \"\n\"!\"\n");
+}
+
+#[test]
+fn empty_checks_the_language() {
+    cli()
+        .args(["a", "--and", "b", "--empty"])
+        .assert()
+        .code(0)
+        .stdout("EMPTY\n");
+    cli()
+        .args(["a*", "--and", "b*", "--empty"])
+        .assert()
+        .code(1)
+        .stdout("NOT EMPTY\n\"\" is in the language\n");
+    cli()
+        .args(["a*", "--minus", "(aa)*", "--empty"])
+        .assert()
+        .code(1)
+        .stdout("NOT EMPTY\n\"a\" is in the language\n");
+}
+
+#[test]
+fn combined_language_has_no_nfa_graph() {
+    for operation in [vec!["--not"], vec!["--and", "a"], vec!["--minus", "b"]] {
+        cli()
+            .args(["a", "-g", "nfa"])
+            .args(operation)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("--graph nfa is not available"));
+    }
+    cli()
+        .args(["a", "--not", "-g", "dfa"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("label=\"other\""));
+}
+
+#[test]
+fn operation_regex_errors_name_the_option() {
+    assert_regex_error_with_args(&["a", "--and", "(b"], "--and: Parsing error at position 1");
+    assert_regex_error_with_args(
+        &["a", "--minus", "b)"],
+        "--minus: Parsing error at position 2",
+    );
+    assert_regex_error_with_args(
+        &["a", "--and", "bλ"],
+        "--and: Regular expression must contain",
+    );
+}
+
+#[test]
+fn operations_cannot_be_combined_with_print_tokens() {
+    for operation in [vec!["--not"], vec!["--and", "a"], vec!["--minus", "b"]] {
+        cli()
+            .args(["a", "-t"])
+            .args(operation)
             .assert()
             .code(2)
             .stderr(predicate::str::contains("cannot be used with"));

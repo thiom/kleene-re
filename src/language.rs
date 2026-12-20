@@ -1,21 +1,37 @@
-//! Operations on the languages of regular expressions, built on their DFAs
+//! Operations on languages, built on their complete DFAs (`Automaton`)
 
 use crate::automaton::Automaton;
-use crate::dfa::{StateId, DFA};
-use crate::regex::Regex;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
-/// The first `limit` strings of the language of `regex`, shortest first and
-/// in ASCII order among strings of the same length. Returns fewer if the
-/// language is finite and has fewer strings.
+/// The order in which characters are tried and listed: printable characters
+/// (space to `~`) in ASCII order first, then control characters. Plain
+/// ASCII order would start every list of a complement with a NUL character.
+pub fn display_key(character: u8) -> u16 {
+    if (0x20..=0x7e).contains(&character) {
+        character as u16
+    } else {
+        0x100 + character as u16
+    }
+}
+
+/// Every (character, column) of `automaton`, in display order
+fn characters_in_display_order(automaton: &Automaton) -> Vec<(u8, usize)> {
+    let mut characters: Vec<(u8, usize)> =
+        (0..128u8).map(|c| (c, automaton.column_of(c))).collect();
+    characters.sort_by_key(|&(c, _)| display_key(c));
+    characters
+}
+
+/// The first `limit` strings of the language, shortest first and in display
+/// order (see `display_key`) among strings of the same length. Returns fewer
+/// if the language is finite and has fewer strings.
 ///
 /// For each length L, the states that accept in exactly L steps tell
 /// whether the language has a string of length L at all, and guide a walk
 /// that lists exactly those strings without trying dead ends. The work is
 /// therefore proportional to what is printed, even when the shortest
 /// strings are long, as in `(a|b)*aaaaaaaaaa`.
-pub fn shortest_strings(regex: &Regex, limit: usize) -> Vec<String> {
-    let automaton = Automaton::new(regex);
+pub fn shortest_strings(automaton: &Automaton, limit: usize) -> Vec<String> {
     let mut found = Vec::new();
     if limit == 0 || !automaton.live()[Automaton::START] {
         return found;
@@ -27,13 +43,21 @@ pub fn shortest_strings(regex: &Regex, limit: usize) -> Vec<String> {
     } else {
         automaton.len()
     };
+    let characters = characters_in_display_order(automaton);
     // accepts_in[k][state]: from `state`, an accepting state is reached in
     // exactly k steps
     let mut accepts_in = vec![automaton.accepting.clone()];
     let mut length = 0;
     loop {
         if accepts_in[length][Automaton::START] {
-            list_strings_of_length(&automaton, &accepts_in, length, limit, &mut found);
+            list_strings_of_length(
+                automaton,
+                &characters,
+                &accepts_in,
+                length,
+                limit,
+                &mut found,
+            );
             if found.len() == limit {
                 break;
             }
@@ -49,18 +73,19 @@ pub fn shortest_strings(regex: &Regex, limit: usize) -> Vec<String> {
 }
 
 /// Adds the strings of exactly `length` characters in the language to
-/// `found`, in ASCII order, until there are `limit` strings. Only steps that
-/// can still end in an accepting state after the remaining characters are
-/// taken, so every branch produces at least one string.
+/// `found`, in display order, until there are `limit` strings. Only steps
+/// that can still end in an accepting state after the remaining characters
+/// are taken, so every branch produces at least one string.
 fn list_strings_of_length(
     automaton: &Automaton,
+    characters: &[(u8, usize)],
     accepts_in: &[Vec<bool>],
     length: usize,
     limit: usize,
     found: &mut Vec<String>,
 ) {
     // Depth-first with an explicit stack (strings can be long); children
-    // are pushed in reverse so the smallest symbol comes out first
+    // are pushed in reverse so the first character comes out first
     let mut stack: Vec<(usize, Vec<u8>)> = vec![(Automaton::START, Vec::new())];
     while let Some((state, prefix)) = stack.pop() {
         let remaining = length - prefix.len();
@@ -71,57 +96,71 @@ fn list_strings_of_length(
             }
             continue;
         }
-        for (i, &symbol) in automaton.symbols.iter().enumerate().rev() {
-            let target = automaton.transitions[state][i];
+        for &(character, column) in characters.iter().rev() {
+            let target = automaton.transitions[state][column];
             if accepts_in[remaining - 1][target] {
                 let mut longer = prefix.clone();
-                longer.push(symbol);
+                longer.push(character);
                 stack.push((target, longer));
             }
         }
     }
 }
 
-/// A string that one regex accepts and the other rejects
+/// A string that one language contains and the other does not
 #[derive(Debug, PartialEq)]
 pub struct Difference {
     pub string: String,
-    /// true if the first regex accepts `string`, false if the second one does
+    /// true if the first language contains `string`, false if the second does
     pub accepted_by_first: bool,
 }
 
-/// Compares the languages of two regexes. Returns `None` if they are equal,
-/// otherwise the shortest string that only one of them accepts (and, among
-/// strings of that length, the first in ASCII order).
+/// Compares two languages. Returns `None` if they are equal, otherwise the
+/// shortest string that only one of them contains (and, among strings of
+/// that length, the first in display order).
 ///
 /// Walks the product of the two DFAs breadth-first: a state is a pair
 /// (state of the first DFA, state of the second), and the languages differ
 /// exactly when a reachable pair has one accepting and one non-accepting
 /// state. Breadth-first order makes the first such pair the shortest
 /// difference.
-pub fn shortest_difference(first: &Regex, second: &Regex) -> Option<Difference> {
-    let symbols = symbols(&[first, second]);
-    let (a, b) = (first.dfa(), second.dfa());
-    let start = (DFA::START, DFA::START);
+pub fn shortest_difference(first: &Automaton, second: &Automaton) -> Option<Difference> {
+    let mut symbols: Vec<u8> = first
+        .symbols
+        .iter()
+        .chain(&second.symbols)
+        .copied()
+        .collect();
+    symbols.sort();
+    symbols.dedup();
+    let (a, b) = (first.with_symbols(&symbols), second.with_symbols(&symbols));
+    // One character per column is enough for a shortest difference: the
+    // first one in display order, so the answer is the first in that order
+    let mut columns: Vec<(u8, usize)> = Vec::new();
+    for (character, column) in characters_in_display_order(&a) {
+        if !columns.iter().any(|&(_, seen)| seen == column) {
+            columns.push((character, column));
+        }
+    }
+    let start = (Automaton::START, Automaton::START);
 
     // How each pair was first reached, for rebuilding the string
-    let mut reached_from: HashMap<(StateId, StateId), Option<((StateId, StateId), u8)>> =
-        HashMap::new();
+    let mut reached_from: HashMap<(usize, usize), Option<((usize, usize), u8)>> = HashMap::new();
     reached_from.insert(start, None);
     let mut queue = VecDeque::from([start]);
 
     while let Some(pair) = queue.pop_front() {
-        let (accepts_a, accepts_b) = (a.is_accepting(pair.0), b.is_accepting(pair.1));
+        let (accepts_a, accepts_b) = (a.accepting[pair.0], b.accepting[pair.1]);
         if accepts_a != accepts_b {
             return Some(Difference {
                 string: path_to(pair, &reached_from),
                 accepted_by_first: accepts_a,
             });
         }
-        for &symbol in &symbols {
-            let next = (a.next_state(pair.0, symbol), b.next_state(pair.1, symbol));
+        for &(character, column) in &columns {
+            let next = (a.transitions[pair.0][column], b.transitions[pair.1][column]);
             if !reached_from.contains_key(&next) {
-                reached_from.insert(next, Some((pair, symbol)));
+                reached_from.insert(next, Some((pair, character)));
                 queue.push_back(next);
             }
         }
@@ -129,30 +168,10 @@ pub fn shortest_difference(first: &Regex, second: &Regex) -> Option<Difference> 
     None
 }
 
-/// The symbols worth trying when exploring the given regexes together: every
-/// character that appears in any of them, plus one character that appears in
-/// none (if there is one). All characters outside the regexes behave the
-/// same, leading straight to the dead state, so one of them represents all.
-fn symbols(regexes: &[&Regex]) -> BTreeSet<u8> {
-    let mut symbols: BTreeSet<u8> = regexes
-        .iter()
-        .flat_map(|regex| regex.alphabet().iter().copied())
-        .collect();
-    // Prefer a readable stand-in for "any other character"
-    let candidates = (b'a'..=b'z')
-        .chain(b'0'..=b'9')
-        .chain(b' '..=b'~')
-        .chain(0..=127);
-    if let Some(other) = candidates.into_iter().find(|c| !symbols.contains(c)) {
-        symbols.insert(other);
-    }
-    symbols
-}
-
 /// Rebuilds the string that leads from the start to `pair`
 fn path_to(
-    mut pair: (StateId, StateId),
-    reached_from: &HashMap<(StateId, StateId), Option<((StateId, StateId), u8)>>,
+    mut pair: (usize, usize),
+    reached_from: &HashMap<(usize, usize), Option<((usize, usize), u8)>>,
 ) -> String {
     let mut reversed = Vec::new();
     while let Some(&Some((previous, symbol))) = reached_from.get(&pair) {
@@ -167,9 +186,15 @@ fn path_to(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automaton::Combine;
+    use crate::regex::Regex;
+
+    fn automaton(regex: &str) -> Automaton {
+        Automaton::new(&Regex::new(regex).unwrap())
+    }
 
     fn difference(first: &str, second: &str) -> Option<Difference> {
-        shortest_difference(&Regex::new(first).unwrap(), &Regex::new(second).unwrap())
+        shortest_difference(&automaton(first), &automaton(second))
     }
 
     #[test]
@@ -236,14 +261,14 @@ mod tests {
         ];
         for (first, second) in pairs {
             let (a, b) = (Regex::new(first).unwrap(), Regex::new(second).unwrap());
-            let found = shortest_difference(&a, &b).unwrap();
+            let found = shortest_difference(&Automaton::new(&a), &Automaton::new(&b)).unwrap();
             assert_eq!(a.matches(&found.string).unwrap(), found.accepted_by_first);
             assert_eq!(b.matches(&found.string).unwrap(), !found.accepted_by_first);
         }
     }
 
     fn strings(regex: &str, limit: usize) -> Vec<String> {
-        shortest_strings(&Regex::new(regex).unwrap(), limit)
+        shortest_strings(&automaton(regex), limit)
     }
 
     #[test]
@@ -302,7 +327,7 @@ mod tests {
             "(0|(-|)(1|2|3)(0|1|2|3)*)",
         ] {
             let compiled = Regex::new(regex).unwrap();
-            let listed = shortest_strings(&compiled, 50);
+            let listed = shortest_strings(&Automaton::new(&compiled), 50);
             assert_eq!(listed.len(), 50, "{}", regex);
             for string in &listed {
                 assert!(compiled.matches(string).unwrap(), "{} {:?}", regex, string);
@@ -316,21 +341,82 @@ mod tests {
     }
 
     #[test]
-    fn symbols_add_one_stand_in_for_other_characters() {
-        let ab = Regex::new("a|b").unwrap();
-        let bc = Regex::new("b*c").unwrap();
-        // a, b and c from the regexes, plus 'd' for everything else
+    fn display_order_puts_printable_characters_first() {
+        let mut characters: Vec<u8> = vec![b'b', 0x00, b' ', b'~', b'\t', b'A'];
+        characters.sort_by_key(|&c| display_key(c));
+        assert_eq!(characters, [b' ', b'A', b'b', b'~', 0x00, b'\t']);
+    }
+
+    #[test]
+    fn complement() {
+        let not_a_star = automaton("a*").complement();
+        // everything with a character other than a, starting with the
+        // printable ones
+        assert_eq!(shortest_strings(&not_a_star, 3), [" ", "!", "\""]);
+        assert!(not_a_star.accepts(b"ab"));
+        assert!(!not_a_star.accepts(b"aaa"));
+        assert!(!not_a_star.accepts(b""));
+        // complementing twice gives the language back
         assert_eq!(
-            symbols(&[&ab, &bc]),
-            BTreeSet::from([b'a', b'b', b'c', b'd'])
+            shortest_difference(&not_a_star.complement(), &automaton("a*")),
+            None
         );
-        // when all lowercase letters are taken, a digit stands in
-        let letters = Regex::new("abcdefghijklmnopqrstuvwxyz").unwrap();
-        assert!(symbols(&[&letters]).contains(&b'0'));
-        // an empty alphabet still gets the stand-in
+    }
+
+    #[test]
+    fn intersection() {
+        // even number of a's, and ends in b
+        let both = automaton("(aa)*b*").product(&automaton("(a|b)*b"), Combine::And);
+        assert_eq!(shortest_strings(&both, 4), ["b", "bb", "aab", "bbb"]);
+        // a* and b* share only the empty string
+        let only_empty = automaton("a*").product(&automaton("b*"), Combine::And);
+        assert_eq!(shortest_strings(&only_empty, 5), [""]);
+    }
+
+    #[test]
+    fn difference_of_languages() {
+        // strings of a's and b's without "aa"
+        let no_aa = automaton("(a|b)*").product(&automaton("(a|b)*aa(a|b)*"), Combine::Minus);
         assert_eq!(
-            symbols(&[&Regex::new("()").unwrap()]),
-            BTreeSet::from([b'a'])
+            shortest_strings(&no_aa, 8),
+            ["", "a", "b", "ab", "ba", "bb", "aba", "abb"]
+        );
+        assert!(!no_aa.accepts(b"baab"));
+        // the same language written as a regex
+        assert_eq!(shortest_difference(&no_aa, &automaton("(b|ab)*(a|)")), None);
+    }
+
+    #[test]
+    fn empty_languages() {
+        let nothing = automaton("a").product(&automaton("b"), Combine::And);
+        assert!(shortest_strings(&nothing, 5).is_empty());
+        let nothing = automaton("a*").product(&automaton("a*"), Combine::Minus);
+        assert!(shortest_strings(&nothing, 5).is_empty());
+        // all empty languages are equivalent to each other
+        let also_nothing = automaton("x").product(&automaton("y"), Combine::And);
+        assert_eq!(shortest_difference(&nothing, &also_nothing), None);
+    }
+
+    #[test]
+    fn product_with_different_characters() {
+        // the product needs columns for a, b and c, and still "other"
+        let product = automaton("a(b|c)").product(&automaton("(a|b)*"), Combine::Minus);
+        assert_eq!(product.symbols, b"abc");
+        assert!(product.has_other());
+        assert_eq!(shortest_strings(&product, 5), ["ac"]);
+    }
+
+    #[test]
+    fn difference_through_other_characters() {
+        // only a character that neither regex mentions tells these apart
+        let anything_but_a = automaton("a*").complement();
+        let b_or_more = automaton("(a|b)*b(a|b)*");
+        assert_eq!(
+            shortest_difference(&anything_but_a, &b_or_more),
+            Some(Difference {
+                string: " ".to_string(),
+                accepted_by_first: true
+            })
         );
     }
 

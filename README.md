@@ -36,9 +36,10 @@ Regexes and test strings must be ASCII.
 
 It can also list the shortest strings of a regex's language
 (`--examples N`), draw its NFA, DFA or minimal DFA (`--graph`, as Graphviz or
-Mermaid), count their states (`--stats`),
-and compare two regexes as languages, showing the shortest string that tells
-them apart:
+Mermaid), count their states (`--stats`), combine it with other regexes
+(`--and`, `--minus`, `--not`) and check whether the result is empty
+(`--empty`), and compare two regexes as languages, showing the shortest
+string that tells them apart:
 
 ```
 $ kleene-re 'ab|c' --equiv 'a(b|c)'
@@ -83,6 +84,7 @@ cargo run -- 'a*' --equiv 'a**'  # compare two regexes
 cargo run -- '(0|1)*1' -n 5     # list the 5 shortest strings
 cargo run -- 'a(b|c)*' -g dfa   # draw the DFA (Graphviz; -f mermaid for Mermaid)
 cargo run -- '(a|b)*abb' -s     # number of states of the NFA, DFA and minimal DFA
+cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -n 5   # strings without "aa"
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

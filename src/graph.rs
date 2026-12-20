@@ -5,6 +5,15 @@ use crate::parser::Parser;
 use crate::scanner::Scanner;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+/// What an edge is labelled with. The order is the order in labels
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Symbol {
+    Epsilon,
+    Char(u8),
+    /// Every character without a column of its own in the DFA
+    Other,
+}
+
 /// An automaton ready to draw: states 0..states, 0 is the start
 #[derive(Debug, PartialEq)]
 pub struct Graph {
@@ -41,7 +50,10 @@ pub fn nfa_graph(regex: &str) -> Result<Graph, String> {
     }
     let edges = edges
         .into_iter()
-        .map(|(from, symbol, to)| (number[&from], symbol, number[&to]))
+        .map(|(from, symbol, to)| {
+            let symbol = symbol.map_or(Symbol::Epsilon, Symbol::Char);
+            (number[&from], symbol, number[&to])
+        })
         .collect();
     Ok(Graph {
         states: number.len(),
@@ -69,9 +81,13 @@ pub fn dfa_graph(automaton: &Automaton) -> Graph {
     for (state, row) in automaton.transitions.iter().enumerate() {
         let Some(from) = number[state] else { continue };
         accepting[from] = automaton.accepting[state];
-        for (i, &target) in row.iter().enumerate() {
+        for (column, &target) in row.iter().enumerate() {
             if let Some(to) = number[target] {
-                edges.push((from, Some(automaton.symbols[i]), to));
+                let symbol = match automaton.symbols.get(column) {
+                    Some(&character) => Symbol::Char(character),
+                    None => Symbol::Other,
+                };
+                edges.push((from, symbol, to));
             }
         }
     }
@@ -83,8 +99,8 @@ pub fn dfa_graph(automaton: &Automaton) -> Graph {
 }
 
 /// One edge per pair of states, labelled with all of its symbols
-fn grouped(edges: Vec<(usize, Option<u8>, usize)>) -> Vec<(usize, usize, String)> {
-    let mut symbols: BTreeMap<(usize, usize), Vec<Option<u8>>> = BTreeMap::new();
+fn grouped(edges: Vec<(usize, Symbol, usize)>) -> Vec<(usize, usize, String)> {
+    let mut symbols: BTreeMap<(usize, usize), Vec<Symbol>> = BTreeMap::new();
     for (from, symbol, to) in edges {
         symbols.entry((from, to)).or_default().push(symbol);
     }
@@ -95,15 +111,22 @@ fn grouped(edges: Vec<(usize, Option<u8>, usize)>) -> Vec<(usize, usize, String)
 }
 
 /// "ε" for ε-transitions, then the characters in ASCII order separated by
-/// spaces; runs of three or more consecutive characters become "a-z"
-fn label(mut symbols: Vec<Option<u8>>) -> String {
+/// spaces (runs of three or more consecutive characters become "a-z"), then
+/// "other" for every character without a column of its own
+fn label(mut symbols: Vec<Symbol>) -> String {
     symbols.sort();
     symbols.dedup();
     let mut parts = Vec::new();
-    if symbols.first() == Some(&None) {
+    if symbols.contains(&Symbol::Epsilon) {
         parts.push("ε".to_string());
     }
-    let bytes: Vec<u8> = symbols.into_iter().flatten().collect();
+    let bytes: Vec<u8> = symbols
+        .iter()
+        .filter_map(|symbol| match symbol {
+            Symbol::Char(byte) => Some(*byte),
+            _ => None,
+        })
+        .collect();
     let mut i = 0;
     while i < bytes.len() {
         let mut end = i;
@@ -117,6 +140,9 @@ fn label(mut symbols: Vec<Option<u8>>) -> String {
             parts.push(shown(bytes[i]));
             i += 1;
         }
+    }
+    if symbols.contains(&Symbol::Other) {
+        parts.push("other".to_string());
     }
     parts.join(" ")
 }
@@ -282,16 +308,35 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(label(vec![Some(b'b'), Some(b'a')]), "a b");
-        assert_eq!(label(vec![None, Some(b'x')]), "ε x");
+        let chars = |bytes: &[u8]| bytes.iter().map(|&b| Symbol::Char(b)).collect::<Vec<_>>();
+        assert_eq!(label(chars(b"ba")), "a b");
+        assert_eq!(label(vec![Symbol::Epsilon, Symbol::Char(b'x')]), "ε x");
         // runs of three or more become ranges
-        let letters: Vec<Option<u8>> = (b'a'..=b'z').map(Some).collect();
-        assert_eq!(label(letters), "a-z");
-        let mixed = [b'0', b'1', b'2', b'5', b'a', b'b'].map(Some).to_vec();
-        assert_eq!(label(mixed), "0-2 5 a b");
+        let letters: Vec<u8> = (b'a'..=b'z').collect();
+        assert_eq!(label(chars(&letters)), "a-z");
+        assert_eq!(
+            label(
+                chars(b"012" as &[u8])
+                    .into_iter()
+                    .chain(chars(b"5ab"))
+                    .collect()
+            ),
+            "0-2 5 a b"
+        );
         // special characters
-        assert_eq!(label(vec![Some(b' '), Some(b'\t')]), "\\t ␣");
-        assert_eq!(label(vec![Some(0x01)]), "\\x01");
+        assert_eq!(label(chars(b" \t")), "\\t ␣");
+        assert_eq!(label(chars(&[0x01])), "\\x01");
+        // every other character comes last
+        assert_eq!(label(vec![Symbol::Other, Symbol::Char(b'a')]), "a other");
+    }
+
+    #[test]
+    fn complement_graph_has_other_edges() {
+        // not a*: the start goes to an accepting sink on any character but a
+        let not_a_star = dfa("a*").complement();
+        let graph = dfa_graph(&not_a_star);
+        assert!(graph.edges.iter().any(|(_, _, label)| label == "other"));
+        assert!(graph.edges.iter().any(|(_, _, label)| label == "a other"));
     }
 
     #[test]

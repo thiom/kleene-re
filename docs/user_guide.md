@@ -39,6 +39,10 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-g`, `--graph nfa\|dfa\|min-dfa` | Print REGEX's NFA, DFA or minimal DFA as a graph and exit (section 8) |
 | `-s`, `--stats` | Print the number of states of REGEX's NFA, DFA and minimal DFA and exit (section 9) |
 | `-f`, `--format dot\|mermaid` | Graph format for `--graph`; `dot` (Graphviz) is the default |
+| `-a`, `--and REGEX2` | Language operation: keep only strings REGEX2 also accepts; can be repeated (section 10) |
+| `-m`, `--minus REGEX2` | Language operation: leave out strings REGEX2 accepts; can be repeated (section 10) |
+| `--not` | Language operation: take every ASCII string REGEX does *not* accept (section 10) |
+| `--empty` | Check whether the language is empty and exit (section 10) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -299,21 +303,94 @@ flowchart LR
 ```
 $ kleene-re '(a|b)*abb' --stats
 NFA:          12
-DFA:          5
-minimal DFA:  4
+DFA:          6 (1 dead)
+minimal DFA:  5 (1 dead)
 ```
 
-The DFA counts include the dead state, which is marked:
-`kleene-re 'a(b|c)*' --stats` shows `DFA: 5 (1 dead)` and
-`minimal DFA: 3 (1 dead)`. The minimal DFA for `(a|b)*abb` is the classic
-four-state example from compiler textbooks; `--graph min-dfa` draws it.
+The DFAs are complete over all ASCII characters, so a character that
+cannot appear leads to a **dead state**, from which nothing is accepted;
+the counts include it and mark it. Without the dead state, the minimal DFA
+for `(a|b)*abb` is the classic four-state example from compiler textbooks;
+`--graph min-dfa` draws it (drawings leave the dead state out).
 
 Some languages need large automata whatever the regex: "the n-th character
-from the end is `a`", `(a|b)*a(a|b)…(a|b)`, has a minimal DFA of 2ⁿ states.
-For n = 16 that is 65,536 states, which `--stats` computes in about a
-second and a half.
+from the end is `a`", `(a|b)*a(a|b)…(a|b)`, has a minimal DFA of 2ⁿ live
+states. For n = 16 that is 65,536 (plus the dead state), which `--stats`
+computes in about a second and a half.
 
-## 10. Error messages
+## 10. Combining languages
+
+Regular languages can be intersected, complemented and subtracted, and the
+result is again a regular language. Three options build such a language out
+of REGEX and other regexes:
+
+| Option | Language |
+| --- | --- |
+| `--and R2` | strings that REGEX **and** R2 both accept (intersection) |
+| `--minus R2` | strings that REGEX accepts but R2 does **not** (difference) |
+| `--not` | every ASCII string that REGEX does **not** accept (complement) |
+
+The language is REGEX (complemented first if `--not` is given), intersected
+with every `--and`, minus every `--minus`; `--and` and `--minus` can be
+repeated, in any order. **Every other mode then works on this language**:
+testing strings, `--examples`, `--equiv`, `--stats` and `--graph dfa` or
+`min-dfa`. (`--graph nfa` is not available, since a combined language is
+built directly as a DFA.)
+
+Strings of `a`s and `b`s without `aa`, and a check that a regex for them is
+right:
+
+```
+$ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --examples 6
+""
+"a"
+"b"
+"ab"
+"ba"
+"bb"
+
+$ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --equiv '(b|ab)*(a|)'
+EQUIVALENT
+```
+
+Strings that contain both an `a` and a `c`:
+
+```
+$ kleene-re '(a|b|c)*' --and '(a|b|c)*a(a|b|c)*' --and '(a|b|c)*c(a|b|c)*' -n 2
+"ac"
+"ca"
+```
+
+**The complement is taken over all ASCII strings**, since those are what
+the program reads. `--not` on `a*` therefore contains `b`, `%`, a space and
+so on; the drawings label all characters that the regexes do not mention
+with `other`. When strings are listed, printable characters come first (in
+ASCII order) and control characters after them, so the list does not start
+with invisible characters:
+
+```
+$ kleene-re 'a*' --not -n 3
+" "
+"!"
+"\""
+```
+
+### Is the language empty?
+
+`--empty` prints `EMPTY` (exit status 0), or `NOT EMPTY` and the shortest
+string of the language (exit status 1). With an intersection it answers
+"can these patterns ever match the same string?":
+
+```
+$ kleene-re 'a(b|c)*' --and '(b|c)*a' --empty
+NOT EMPTY
+"a" is in the language
+
+$ kleene-re 'ab*' --and 'b*a' --minus 'a' --empty
+EMPTY
+```
+
+## 11. Error messages
 
 | Message | Cause |
 | --- | --- |
@@ -325,7 +402,8 @@ second and a half.
 | `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
 | `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
-| `REGEX2: …` | Any of the regex errors above, in the regex given to `--equiv` |
+| `REGEX2: …`, `--and: …`, `--minus: …` | Any of the regex errors above, in the regex given to that option |
+| `--graph nfa is not available with --and, --minus or --not: …` | A combined language has no NFA; use `--graph dfa` |
 | `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |
 
 Positions count characters from 1. A parsing error also shows the regex
