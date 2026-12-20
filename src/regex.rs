@@ -138,6 +138,22 @@ mod tests {
     }
 
     #[test]
+    fn repeated_stars() {
+        check("a**", &["", "a", "aaa"], &["b", "ab"]);
+        check("a***b", &["b", "ab", "aaab"], &["", "a", "ba"]);
+        check("(ab)**", &["", "ab", "abab"], &["a", "aba"]);
+        check("(a|b)**c", &["c", "abbac"], &["", "ab"]);
+        check("()**", &[""], &["a"]);
+    }
+
+    #[test]
+    fn stray_stars_still_fail() {
+        for regex in ["*", "**", "*a", "(*)", "a|*", "(a)(*)"] {
+            assert!(Regex::new(regex.to_string()).is_err(), "{}", regex);
+        }
+    }
+
+    #[test]
     fn fails3() {
         let regex = "asd";
         let dfa = Regex::new(regex.to_string()).unwrap();

@@ -19,7 +19,7 @@ pub struct Parser {
 /// <subexpr> ->  <seq> '|' <subexpr> | <seq>
 /// <seq>     ->  <subseq> | ''
 /// <subseq>  ->  <star> <subseq> | <star>
-/// <star>    ->  <factor> '*' | <factor>
+/// <star>    ->  <factor> '*'*
 /// <factor>  ->  '(' <subexpr> ')' | ASCII_CHAR
 
 impl Parser {
@@ -80,16 +80,19 @@ impl Parser {
     }
 
     /// Corresponds to the production:
-    /// <star> -> <factor> '*' | <factor>
+    /// <star> -> <factor> '*'*
+    ///
+    /// Any number of stars may follow a factor. (x*)* = x*, so repeated
+    /// stars are collapsed into one Star node.
     fn star(&mut self) -> Result<Node, String> {
         let node = self.factor()?;
-        match self.current_token.type_ {
-            TokenType::Star => {
-                self.eat(TokenType::Star)?;
-                Ok(Node::star(node))
-            }
-            _ => Ok(node),
+        if self.current_token.type_ != TokenType::Star {
+            return Ok(node);
         }
+        while self.current_token.type_ == TokenType::Star {
+            self.eat(TokenType::Star)?;
+        }
+        Ok(Node::star(node))
     }
 
     /// Corresponds to the production:
@@ -215,6 +218,22 @@ mod tests {
             _ => assert!(false),
         }
         assert!(correct);
+    }
+
+    #[test]
+    fn repeated_stars_collapse_into_one() {
+        for regex in ["c**", "c***"] {
+            let scanner = Scanner::new(regex.to_string());
+            let mut parser = Parser::new(scanner);
+            let node = parser.star().unwrap();
+            match node {
+                Node::Star { operand } => {
+                    assert!(matches!(*operand, Node::Character { character: b'c' }))
+                }
+                _ => panic!("{} should parse to Star(Character)", regex),
+            }
+            assert_eq!(parser.current_token.type_, TokenType::EOF);
+        }
     }
 
     #[test]

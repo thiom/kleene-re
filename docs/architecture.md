@@ -487,7 +487,7 @@ of look-ahead (`current_token`). Each non-terminal is one method:
 <subexpr> ->  <seq> '|' <subexpr> | <seq>
 <seq>     ->  <subseq> | ''
 <subseq>  ->  <star> <subseq> | <star>
-<star>    ->  <factor> '*' | <factor>
+<star>    ->  <factor> '*'*
 <factor>  ->  '(' <subexpr> ')' | CHAR
 ```
 
@@ -496,7 +496,9 @@ of look-ahead (`current_token`). Each non-terminal is one method:
 * Union and concatenation are built **right-associatively**
   (`a|b|c` → `Union(a, Union(b, c))`, `abc` → `Concat(a, Concat(b, c))`).
   Both operators are associative, so the language is the same.
-* `<star>` accepts at most one `*`; `a**` is a syntax error (write `(a*)*`).
+* `<star>` accepts any number of `*` after a factor. Since `(x*)* = x*`, a run
+  of stars becomes a single `Star` node, so `a***` builds the same NFA as `a*`.
+  A `*` with nothing before it (`*a`, `(*)`, `a|*`) is still a syntax error.
 * `eat(expected)` consumes the current token or fails with the single error
   message `Parsing error. Check the syntax of the regular expression.`
   Unbalanced parentheses, a lone `*`, a stray `)` and trailing garbage all
@@ -754,7 +756,6 @@ active recognizer.
 
 ## 11. Known limitations
 
-* `a**` is rejected rather than treated as `a*`.
 * No caching of DFA transitions (section 8.2); long inputs against large
   regexes redo the same subset computations.
 * `rand` is listed under `[dependencies]` although only the tests use it
@@ -763,17 +764,17 @@ active recognizer.
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (43 tests), and end-to-end tests in
+`#[cfg(test)] mod tests` blocks (46 tests), and end-to-end tests in
 `tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
 | --- | --- |
 | `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
-| `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence; `eat`/`advance`; `expr` produces an NFA; token printing |
+| `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; token printing |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start/accept sets |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab` |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
