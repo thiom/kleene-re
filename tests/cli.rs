@@ -739,3 +739,53 @@ fn version_comes_from_cargo_toml() {
         .success()
         .stdout(format!("kleene-re {}\n", env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn filter_prints_the_matching_lines() {
+    cli()
+        .args(["a(b|c)*", "--filter"])
+        .write_stdin("a\nabc\nb\n\nabd\nacb")
+        .assert()
+        .success()
+        .stdout("a\nabc\nacb\n");
+}
+
+#[test]
+fn filter_with_not_prints_the_other_lines() {
+    cli()
+        .args(["a(b|c)*", "--not", "-x"])
+        .write_stdin("a\nabc\nb\n\nabd\n")
+        .assert()
+        .success()
+        .stdout("b\n\nabd\n");
+}
+
+#[test]
+fn filter_works_on_a_combined_language() {
+    cli()
+        .args(NO_AA)
+        .arg("-x")
+        .write_stdin("abab\naab\nba\nbaa\n")
+        .assert()
+        .success()
+        .stdout("abab\nba\n");
+}
+
+#[test]
+fn filter_exits_with_1_when_no_line_matches() {
+    cli()
+        .args(["a", "-x"])
+        .write_stdin("b\nc\n")
+        .assert()
+        .code(1)
+        .stdout("");
+}
+
+#[test]
+fn filter_is_a_mode_of_its_own() {
+    cli()
+        .args(["a", "-x", "--count", "1"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be used with"));
+}

@@ -45,6 +45,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `--empty` | Check whether the language is empty and exit (section 10) |
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
+| `-x`, `--filter` | Print the lines of stdin that are in the language, instead of `ACCEPT`/`REJECT` (section 3) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -163,6 +164,31 @@ input. With piped input, empty lines don't end the
 program: every line, including empty ones, is tested, so a file of test
 strings is always read to the end. A last line without a newline is tested
 too.
+
+### Filtering lines
+
+With `-x` (`--filter`) the program prints the input lines that are in the
+language, unchanged, and leaves out the rest, like `grep -x` (`-x` because
+the whole line must match there too):
+
+```
+$ printf 'a\nabc\nb\n\nabd\n' | kleene-re 'a(b|c)*' --filter
+a
+abc
+```
+
+* **The exit status** is 0 if at least one line was printed and 1 if none
+  was, as with `grep`, so a script can ask whether a file has any matching
+  line with `if kleene-re 'a(b|c)*' -x < file > /dev/null; then …`.
+* **`--not` inverts the filter**, like `grep -v`: `kleene-re 'a(b|c)*' --not
+  -x` prints `b`, the empty line and `abd`. `--and` and `--minus` work too,
+  so several conditions can be checked in one pass.
+* **Lines with non-ASCII characters** are not in any language (not even a
+  complement, which is taken over ASCII strings), so they are left out
+  without a warning.
+* Lines are printed exactly as they were read, including a `\r\n` ending.
+  There are no prompts, and empty lines never end the input, even in a
+  terminal: the program reads until Ctrl-D.
 
 ## 4. Examples
 

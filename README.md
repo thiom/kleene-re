@@ -39,8 +39,9 @@ It can also list the shortest strings of a regex's language
 Mermaid), count their states (`--stats`), combine it with other regexes
 (`--and`, `--minus`, `--not`), check whether the result is empty
 (`--empty`), count its strings (`--count`), turn it back into a regex
-(`--to-regex`), and compare two regexes as languages, showing the shortest
-string that tells them apart:
+(`--to-regex`), print the lines of a file that are in the language
+(`--filter`, like `grep -x`), and compare two regexes as languages, showing
+the shortest string that tells them apart:
 
 ```
 $ kleene-re 'ab|c' --equiv 'a(b|c)'
@@ -88,13 +89,16 @@ cargo run -- '(a|b)*abb' -s     # number of states of the NFA, DFA and minimal D
 cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -n 5   # strings without "aa"
 cargo run -- '(a|b)*' -c 100    # count the strings of length 100 (exactly)
 cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -r     # a regex for the result
+cargo run -- '(0|1)*0' -x < lines.txt                 # print the lines that match
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```
 
 Put the regex in single quotes so the shell doesn't interpret `|`, `*`, `(`,
 `)` or `\`. Type a string and press Enter to test it; two empty lines in a
-row, or Ctrl-D, end the program. Strings can also be piped in, one per line.
+row, or Ctrl-D, end the program. Strings can also be piped in, one per line;
+with `-x` (`--filter`) the program prints the matching lines instead of
+`ACCEPT` or `REJECT`.
 
 ## Testing
 

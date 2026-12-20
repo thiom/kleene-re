@@ -54,6 +54,8 @@ pub struct Config {
     count: Option<Count>,
     /// Print a regex for the language (--to-regex)
     to_regex: bool,
+    /// Print the input lines that are in the language (--filter)
+    filter: bool,
 }
 
 /// What --count counts
@@ -260,6 +262,26 @@ fn get_args() -> MyResult<Config> {
                 .help("Prints a regex for the language (useful with --and, --minus, --not)"),
         )
         .arg(
+            Arg::with_name("filter")
+                .short("x")
+                .long("filter")
+                .takes_value(false)
+                .conflicts_with_all(&[
+                    "print_tokens",
+                    "equiv",
+                    "examples",
+                    "graph",
+                    "stats",
+                    "empty",
+                    "count",
+                    "to_regex",
+                ])
+                .help(
+                    "Prints the lines of stdin that are in the language, like grep -x \
+                     (with --not: the lines that are not)",
+                ),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -280,8 +302,10 @@ fn get_args() -> MyResult<Config> {
              The language is REGEX (complemented first with --not), intersected\n    \
              with every --and and minus every --minus. Every mode works on it.\n\n\
              EXIT STATUS:\n    \
-             0  success; with --equiv: equivalent; with --empty: empty\n    \
-             1  with --equiv: not equivalent; with --empty: not empty\n    \
+             0  success; with --equiv: equivalent; with --empty: empty;\n       \
+             with --filter: some line was printed\n    \
+             1  with --equiv: not equivalent; with --empty: not empty;\n       \
+             with --filter: no line was printed\n    \
              2  error, e.g. a syntax error in a regex\n\n\
              More: docs/user_guide.md",
         )
@@ -328,6 +352,7 @@ fn get_args() -> MyResult<Config> {
             }
         },
         to_regex: matches.is_present("to_regex"),
+        filter: matches.is_present("filter"),
     })
 }
 
@@ -437,10 +462,6 @@ fn run(config: Config) -> MyResult<i32> {
         write!(out, "{}", text)?;
         return Ok(EXIT_OK);
     }
-    let interactive = stdin().is_terminal();
-    if interactive {
-        writeln!(out, "Regex read successfully")?;
-    }
     // A plain regex is matched with its lazy DFA; a combined language needs
     // the complete automaton
     let combined;
@@ -450,6 +471,17 @@ fn run(config: Config) -> MyResult<i32> {
     } else {
         &regex
     };
+    if config.filter {
+        // Buffered: a filter may write a large share of a large file
+        let mut out = io::BufWriter::new(out.lock());
+        let printed = filter_lines(matcher, &mut stdin().lock(), &mut out)?;
+        out.flush()?;
+        return Ok(if printed { EXIT_OK } else { EXIT_NO });
+    }
+    let interactive = stdin().is_terminal();
+    if interactive {
+        writeln!(out, "Regex read successfully")?;
+    }
     test_strings(
         matcher,
         &config.description(),
@@ -580,6 +612,52 @@ fn compare(language: &Automaton, other: &str, out: &mut impl Write) -> MyResult<
     }
 }
 
+/// Reads one line from `input` into `line`, without its line ending (\n or
+/// \r\n). Returns false at the end of input. Invalid UTF-8 bytes become
+/// U+FFFD, which is not ASCII, so such a line is never in a language
+fn read_line(input: &mut impl BufRead, raw: &mut Vec<u8>, line: &mut String) -> io::Result<bool> {
+    raw.clear();
+    // Read raw bytes: read_line() fails on invalid UTF-8
+    if input.read_until(b'\n', raw)? == 0 {
+        return Ok(false);
+    }
+    let mut end = raw.len();
+    if raw[..end].ends_with(b"\n") {
+        end -= 1;
+    }
+    if raw[..end].ends_with(b"\r") {
+        end -= 1;
+    }
+    line.clear();
+    line.push_str(&String::from_utf8_lossy(&raw[..end]));
+    Ok(true)
+}
+
+/// --filter: writes each line of `input` that is in the language to `out`,
+/// unchanged, like `grep -x`. Lines that are not ASCII are not in any
+/// language, so they are left out without a warning. Returns whether any
+/// line was written
+fn filter_lines(
+    matcher: &dyn Matcher,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> MyResult<bool> {
+    let mut raw = Vec::new();
+    let mut line = String::new();
+    let mut printed = false;
+    while read_line(input, &mut raw, &mut line)? {
+        if let Ok(true) = matcher.matches(&line) {
+            out.write_all(&raw)?;
+            // The last line may have no line ending
+            if !raw.ends_with(b"\n") {
+                out.write_all(b"\n")?;
+            }
+            printed = true;
+        }
+    }
+    Ok(printed)
+}
+
 /// Reads strings from `input`, one per line, and writes ACCEPT or REJECT for
 /// each to `out`.
 ///
@@ -598,6 +676,8 @@ fn test_strings(
     interactive: bool,
 ) -> MyResult<()> {
     let mut empty_strings = 0;
+    let mut raw = Vec::new();
+    let mut string = String::new();
     loop {
         if interactive {
             writeln!(
@@ -607,23 +687,12 @@ fn test_strings(
             writeln!(out, "{}", description)?;
             out.flush()?;
         }
-        // Read raw bytes: read_line() fails on invalid UTF-8. Invalid bytes
-        // become U+FFFD, which is not ASCII, so the line gets the usual
-        // non-ASCII warning below
-        let mut line = Vec::new();
-        let bytes_read = input.read_until(b'\n', &mut line)?;
         // End of input (Ctrl-D, or the end of piped input): there is no
         // string to test. An empty line is still read as "\n", so it is
-        // tested as ""
-        if bytes_read == 0 {
+        // tested as "". A line with invalid UTF-8 gets the usual non-ASCII
+        // warning below
+        if !read_line(input, &mut raw, &mut string)? {
             break;
-        }
-        let mut string = String::from_utf8_lossy(&line).into_owned();
-        if let Some('\n') = string.chars().next_back() {
-            string.pop();
-        }
-        if let Some('\r') = string.chars().next_back() {
-            string.pop();
         }
         if string.is_empty() {
             empty_strings += 1;
@@ -740,6 +809,7 @@ mod tests {
             empty: false,
             count: None,
             to_regex: false,
+            filter: false,
         }
     }
 
@@ -777,6 +847,37 @@ mod tests {
     #[test]
     fn crlf_line_endings() {
         assert_eq!(answers("a", "a\r\nb\r\n", false), ["ACCEPT", "REJECT"]);
+    }
+
+    /// What `filter_lines` writes for `input`, and whether it wrote anything
+    fn filtered(regex: &str, input: &[u8]) -> (String, bool) {
+        let compiled = Regex::new(regex).unwrap();
+        let mut out = Vec::new();
+        let printed = filter_lines(&compiled, &mut Cursor::new(input), &mut out).unwrap();
+        (String::from_utf8_lossy(&out).into_owned(), printed)
+    }
+
+    #[test]
+    fn filter_prints_matching_lines_unchanged() {
+        assert_eq!(
+            filtered("a*b", b"ab\nba\naab\r\n\nb"),
+            ("ab\naab\r\nb\n".to_string(), true)
+        );
+        // The empty line is a string too
+        assert_eq!(filtered("a*", b"\nb\n"), ("\n".to_string(), true));
+        assert_eq!(filtered("a", b"b\nc\n"), (String::new(), false));
+        assert_eq!(filtered("a", b""), (String::new(), false));
+    }
+
+    #[test]
+    fn filter_leaves_out_non_ascii_lines() {
+        // Not even the complement contains them
+        let c = config("a", &[], &[], true);
+        let language = language_of(&c, &Regex::new("a").unwrap()).unwrap();
+        let mut out = Vec::new();
+        let input: &[u8] = b"b\n\xc3\xa4\n\xff\na\n";
+        filter_lines(&language, &mut Cursor::new(input), &mut out).unwrap();
+        assert_eq!(out, b"b\n");
     }
 }
 

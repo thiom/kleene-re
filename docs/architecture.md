@@ -28,7 +28,9 @@ automata as a Graphviz or Mermaid graph, and `--stats` counts their states.
 language (intersection, difference, complement), which every mode then
 works on, `--empty` checks whether a language is empty, `--count` counts
 its strings of a given length, and `--to-regex` turns the automaton back
-into a regex (section 9).
+into a regex (section 9). With `--filter` (`-x`) the program works like
+`grep -x` instead: it prints the input lines that are in the language and
+leaves out the rest (section 5.1).
 
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
@@ -171,7 +173,7 @@ flowchart TB
 
     subgraph bin["kleene-re binary [Container]"]
         direction TB
-        cli["<b>CLI</b><br/><i>[Component: main.rs]</i><br/><br/>clap arguments, ASCII check,<br/>read–match loop, exit rule"]
+        cli["<b>CLI</b><br/><i>[Component: main.rs]</i><br/><br/>clap arguments, ASCII check,<br/>read–match loop, filter, exit rule"]
         facade["<b>Regex</b><br/><i>[Component: regex.rs]</i><br/><br/>Facade: new() compiles,<br/>matches() runs a string"]
 
         subgraph front["Front end: syntax"]
@@ -229,7 +231,7 @@ flowchart TB
 
 | Component | Responsibility | Knows about |
 | --- | --- | --- |
-| CLI (`main.rs`) | Parse arguments, build the combined language for `--and`/`--minus`/`--not` (`language_of`), reject non-ASCII regexes, prompt and read lines, print the verdict, stop at end of input (or, in a terminal, after two empty lines); for `--equiv`, print the comparison; set the exit status | `Regex`, `language`, and `Scanner` + `Parser` for `-t` |
+| CLI (`main.rs`) | Parse arguments, build the combined language for `--and`/`--minus`/`--not` (`language_of`), reject non-ASCII regexes, prompt and read lines, print the verdict (or, with `--filter`, the matching lines), stop at end of input (or, in a terminal, after two empty lines); for `--equiv`, print the comparison; set the exit status | `Regex`, `language`, and `Scanner` + `Parser` for `-t` |
 | `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
 | `Scanner` | Turn characters into tokens; a backslash makes the next character a literal | `Token` |
 | `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
@@ -529,7 +531,7 @@ sequenceDiagram
     CLI->>CLI: get_args() (clap)
 
     alt regex is not ASCII
-        CLI-->>User: stderr: "Regular expression must contain valid ASCII characters only.", exit 1
+        CLI-->>User: stderr: "Regular expression must contain valid ASCII characters only.", exit 2
     else -t / --print_tokens
         CLI->>CLI: Scanner + Parser::tokens()
         CLI-->>User: Token(Char, a) ... (one per line), exit
@@ -537,7 +539,7 @@ sequenceDiagram
         CLI->>Regex: Regex::new(regex)
         alt syntax error
             Regex-->>CLI: Err("Parsing error at position ...")
-            CLI-->>User: stderr: error, exit 1
+            CLI-->>User: stderr: error, exit 2
         else compiled
             Regex-->>CLI: Ok(regex)
             CLI->>CLI: interactive = stdin is a terminal
@@ -579,6 +581,18 @@ short. End of input
 line by `read_line` returning 0 bytes instead of 1 (`"\n"`), and exits at
 once without testing anything, so piped input gets exactly one answer per
 line.
+
+The diagram leaves out the other modes, which each print their answer and
+exit before the loop. `--filter` replaces the loop with `filter_lines`,
+which reads lines the same way (the shared helper `read_line` strips
+`\n` or `\r\n` and turns invalid UTF-8 into U+FFFD) but writes each line
+that is in the language exactly as it was read, through a `BufWriter`,
+since a filter may print most of a large file. There are no prompts and no
+two-empty-lines rule, even in a terminal; non-ASCII lines are left out
+without a warning, as they are in no language. The exit status is 0 if
+some line was printed and 1 if none was, as in `grep`. On 2 million random
+lines over {a, b}, `(a|b)*abb -x` takes 0.36 s in a release build and
+prints exactly what `/usr/bin/grep -xE` prints.
 
 ### 5.2 Compilation (`Regex::new`)
 
@@ -1401,7 +1415,7 @@ endings.
 | Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error at position N: <cause>` and a pointer into the regex (section 6.2) on stderr, exit code 2 |
 | More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` on stderr, exit code 2 |
 | Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 2 |
-| Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again` on stderr; the loop continues with the next string |
+| Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again` on stderr; the loop continues with the next string. With `--filter` the line is just not printed |
 | Test string that is not valid UTF-8 (e.g. Latin-1 `ä`) | `main.rs` reads raw bytes; invalid bytes become U+FFFD, which `Regex::matches` rejects as non-ASCII | Same message as a non-ASCII test string; the loop continues |
 | Read error on stdin | `main.rs` | The error on stderr, exit code 2 |
 | Any of the regex errors above in REGEX2 (`--equiv`) | `compare` in `main.rs` | The same message prefixed with `REGEX2: `, exit code 2 |
@@ -1416,7 +1430,8 @@ Errors inside the engine are `Result<_, String>`. In `main.rs`, `run()`
 returns them as `Result<_, Box<dyn Error>>` (`MyResult`), and `main()` prints
 any error to stderr and exits with code 2. `run()` itself returns the exit
 status, following `grep` and `diff`: 0 for success (and for equivalent
-regexes), 1 for a negative answer (regexes that are not equivalent), 2 for
+regexes), 1 for a negative answer (regexes that are not equivalent, a
+language that is not empty, no line printed by `--filter`), 2 for
 errors. Argument errors from clap use 2 as well (clap's own default is 1), so
 scripts can tell "not equivalent" from "something went wrong". stdout only
 gets answers, prompts and tokens.
@@ -1487,8 +1502,8 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (131 tests), and end-to-end tests in
-`tests/cli.rs` (56 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (133 tests), and end-to-end tests in
+`tests/cli.rs` (61 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -1504,8 +1519,8 @@ strings (18,000 cases).
 | `language.rs` | Counting: simple languages (also 2¹⁰⁰), the Fibonacci numbers for "no `aa`", complements counting all 128 ASCII characters (128²⁰ − 1), whole finite and infinite languages, and agreement with brute force (every string over `a`, `b` up to length 6) on 200 random regexes. Display order (printable first); complement (listing, matching, double complement); intersection; difference, and that it equals a regex for the same language; empty languages (no strings, all equivalent); products of automata with different characters keep the "other" column; a difference that only an "other" character shows. Shortest strings in shortlex order; all strings of finite languages; the empty string; limit 0; a shortest string 30 characters long found directly; gaps between lengths; every listed string is accepted and the list is strictly increasing. Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals |
+| `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
