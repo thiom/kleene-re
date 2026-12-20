@@ -10,7 +10,7 @@ mod tokens;
 use crate::parser::Parser;
 use crate::regex::Regex;
 use crate::scanner::Scanner;
-use clap::{App, Arg};
+use clap::{crate_version, App, Arg};
 use std::error::Error;
 use std::io::{stdin, stdout, Write};
 
@@ -25,21 +25,29 @@ pub struct Config {
 fn main() {
     pub fn get_args() -> MyResult<Config> {
         let matches = App::new("kleene-re")
-            .version("0.1.0")
+            .version(crate_version!())
             .author("thiom")
-            .about("Rust regex engine")
+            .about("Tests strings from stdin against a regular expression, one line at a time")
             .arg(
                 Arg::with_name("regex")
                     .value_name("REGEX")
                     .required(true)
-                    .help("Regular expession"),
+                    .help("Regular expression, e.g. 'a(b|c)*' (put -- first if it starts with -)"),
             )
             .arg(
                 Arg::with_name("print_tokens")
                     .takes_value(false)
                     .short("t")
                     .long("print_tokens")
-                    .help("prints tokens"),
+                    .help("Prints the tokens of REGEX and exits"),
+            )
+            .after_help(
+                "SYNTAX:\n    \
+                 ab     concatenation      a|b    union\n    \
+                 a*     zero or more a     (ab)   group\n    \
+                 ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
+                 The whole string must match. Two empty lines in a row end the program.\n\
+                 More: docs/user_guide.md",
             )
             .get_matches();
 

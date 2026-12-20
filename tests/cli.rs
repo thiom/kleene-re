@@ -97,3 +97,28 @@ fn non_ascii_input_is_rejected_and_the_loop_continues() {
         .stdout(predicate::str::contains("ACCEPT"))
         .stderr(predicate::str::contains("panicked").not());
 }
+
+#[test]
+fn help_describes_the_program() {
+    cli()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Tests strings from stdin against a regular expression",
+        ))
+        .stdout(predicate::str::contains(
+            "Regular expression, e.g. 'a(b|c)*'",
+        ))
+        .stdout(predicate::str::contains("SYNTAX:"))
+        .stdout(predicate::str::contains("expession").not());
+}
+
+#[test]
+fn version_comes_from_cargo_toml() {
+    cli()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(format!("kleene-re {}\n", env!("CARGO_PKG_VERSION")));
+}

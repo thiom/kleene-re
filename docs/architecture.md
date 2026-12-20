@@ -844,7 +844,7 @@ strings (18,000 cases).
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
 `#[cfg(test)] mod tests` blocks (59 tests), and end-to-end tests in
-`tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
+`tests/cli.rs` (10 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -855,7 +855,7 @@ strings (18,000 cases).
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
+| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; `--help` describes the program and its syntax; `--version` matches `Cargo.toml` |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
