@@ -1,5 +1,5 @@
 use crate::dfa::DFA;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 /// Nondeterministic finite automaton
 /// https://en.wikipedia.org/wiki/Nondeterministic_finite_automaton
@@ -27,25 +27,22 @@ impl NFA {
         (self.transitions)(state, character)
     }
 
-    /// Eliminates the epsilon transitions for the dfa conversion
+    /// Eliminates the epsilon transitions for the dfa conversion: returns the
+    /// ε-closure of `set`, i.e. every state reachable from it through ε-edges
     fn transform_transitions(&self, set: HashSet<i32>) -> HashSet<i32> {
-        let mut not_visited: VecDeque<i32> = set.into_iter().collect();
-        let mut visited = VecDeque::<i32>::new();
-        while !not_visited.is_empty() {
-            let start = not_visited.pop_back().unwrap();
-            visited.push_back(start);
-            match self.find_transitions(start, None) {
-                Ok(states) => {
-                    for state in states {
-                        if !visited.contains(&state) {
-                            not_visited.push_front(state)
-                        }
+        let mut not_visited: Vec<i32> = set.iter().copied().collect();
+        let mut visited = set;
+        while let Some(state) = not_visited.pop() {
+            if let Ok(states) = self.find_transitions(state, None) {
+                for next in states {
+                    // insert() returns false if the state was already seen
+                    if visited.insert(next) {
+                        not_visited.push(next);
                     }
                 }
-                Err(_) => continue,
             }
         }
-        visited.into_iter().collect()
+        visited
     }
 
     /// Converts the NFA into an equivalent DFA
@@ -99,7 +96,7 @@ mod tests {
         let nfa = parser.expr();
         assert!(nfa.is_ok());
         let dfa = nfa.unwrap().to_dfa();
-        assert!(dfa.start_state.contains(&mut 2));
+        assert!(dfa.start_state().contains(&2));
     }
 
     #[test]

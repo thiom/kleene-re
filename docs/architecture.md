@@ -44,7 +44,7 @@ Computation* and Cooper & Torczon, *Engineering a Compiler*.
 | Coverage | `grcov` + LLVM source-based coverage (`gen_coverage.sh`) | HTML report of the engine modules |
 
 The engine itself uses only the standard library (`HashMap`, `HashSet`,
-`VecDeque`).
+`BTreeSet`, `RefCell`).
 
 ## 3. Directory structure
 
@@ -167,7 +167,7 @@ flowchart TB
             ast["<b>AST</b><br/><i>[ast.rs]</i><br/><br/>Node, Counter,<br/>Thompson construction"]
             frag["<b>NFAFragment</b><br/><i>[nfa_fragment.rs]</i><br/><br/>Partial automaton,<br/>transition table"]
             nfa["<b>NFA</b><br/><i>[nfa.rs]</i><br/><br/>ε-closure,<br/>to_dfa()"]
-            dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy subset states,<br/>runs input bytes"]
+            dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy, cached subset states,<br/>runs input bytes"]
         end
     end
 
@@ -201,7 +201,7 @@ flowchart TB
 | AST (`Node`, `Counter`) | Represent the expression as a tree; turn each node into an NFA fragment (Thompson construction) | `NFAFragment` |
 | `NFAFragment` | Mutable automaton under construction: start state, accept states, transition table | `NFA` |
 | `NFA` | Immutable ε-NFA; ε-closure; build the DFA | `DFA` |
-| `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states; feed the input through it | — |
+| `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states, built on demand and cached; feed the input through it | — |
 
 ### 4.4 Level 4: Code
 
@@ -294,16 +294,28 @@ classDiagram
     }
 
     class DFA {
-        +start_state: HashSet~i32~
         +accept_states: HashSet~i32~
         +transitions: Box~dyn Fn~
+        -cache: RefCell~Cache~
         +recognizer() Recognizer
         +get_transition(state, character) HashSet~i32~
+        -state_id(set) StateId
+        -next_state(state, character) StateId
+        -is_accepting(state) bool
+        -is_dead(state) bool
+    }
+
+    class Cache {
+        -ids: HashMap
+        -states: Vec~HashSet~
+        -accepting: Vec~bool~
+        -dead: Vec~bool~
+        -next: HashMap
     }
 
     class Recognizer {
         -dfa: &DFA
-        -current_state: HashSet~i32~
+        -current_state: StateId
         -make_transition(character: u8)
         -is_accept_state() bool
         +accepts(input: &[u8]) bool
@@ -323,6 +335,7 @@ classDiagram
     Node ..> Counter : new_state()
     NFAFragment ..> NFA : to_nfa()
     NFA ..> DFA : to_dfa()
+    DFA *-- Cache : owns
     DFA ..> Recognizer : recognizer()
     Recognizer o-- DFA : borrows
 ```
@@ -334,6 +347,7 @@ The function-typed fields have these exact signatures:
 | `NFAFragment.transitions` | `HashMap<(i32, Option<u8>), HashSet<i32>>` | `(state, symbol)` → target states; `None` = ε |
 | `NFA.transitions` | `Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String>>` | Closure that owns the fragment's table; `Err` = no transition |
 | `DFA.transitions` | `Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32>>` | Closure that owns the `NFA`; computes the next DFA state on demand |
+| `DFA.cache` | `RefCell<Cache>` | DFA states numbered as they are discovered (`StateId = usize`) and the transitions computed so far |
 
 Ownership moves along the pipeline: `to_nfa(self)` moves the fragment's table
 into the NFA closure, and `to_dfa(self)` moves the whole NFA into the DFA
@@ -423,7 +437,7 @@ sequenceDiagram
     Regex->>NFA: to_dfa()
     NFA->>NFA: ε-closure of start state
     NFA-->>Regex: DFA (owns NFA in a closure)
-    Note over Regex,DFA: No DFA transitions are computed yet:<br/>they are evaluated lazily during matching
+    Note over Regex,DFA: Only the start state is in the DFA cache:<br/>everything else is built lazily during matching
 ```
 
 ### 5.3 Matching (`Regex::matches`)
@@ -439,17 +453,25 @@ sequenceDiagram
     alt input is not ASCII
         Regex-->>Regex: Err("Input string was not ascii")
     else ASCII
-        Regex->>Rec: dfa.recognizer() — current = DFA start set
+        Regex->>Rec: dfa.recognizer() — current = start state id
         Regex->>Rec: accepts(input bytes)
         loop for each byte c
-            Rec->>DFA: get_transition(current, c)
-            DFA->>NFA: find_transitions(s, Some(c)) for every s in current
-            NFA-->>DFA: union of target sets
-            DFA->>NFA: transform_transitions(union) — ε-closure
-            NFA-->>DFA: next set
-            DFA-->>Rec: next set (empty set = dead state)
+            Rec->>DFA: next_state(current, c)
+            alt (current, c) in cache
+                DFA-->>Rec: cached next state id
+            else first time
+                DFA->>NFA: find_transitions(s, Some(c)) for every s in current
+                NFA-->>DFA: union of target sets
+                DFA->>NFA: transform_transitions(union) — ε-closure
+                NFA-->>DFA: next set
+                DFA->>DFA: state_id(set): reuse or number a new state, store (current, c)
+                DFA-->>Rec: next state id
+            end
+            opt next state is dead (empty set)
+                Rec-->>Regex: false, rest of the input is skipped
+            end
         end
-        Rec->>Rec: current ∩ accept_states ≠ ∅ ?
+        Rec->>DFA: is_accepting(current)
         Rec-->>Regex: true / false
     end
 ```
@@ -661,12 +683,14 @@ Start state 2, accept states {5, 7, 9}. (The unit tests in `nfa.rs` and
 
 ### 8.1 ε-closure (`NFA::transform_transitions`)
 
-A breadth-first search over ε-edges (`find_transitions(state, None)`) from a
-set of states, with a `VecDeque` work list and a `visited` list. The result
-is collected into a `HashSet<i32>`. A missing table entry is an `Err`, which
-is treated as "no transitions" and skipped.
+A depth-first search over ε-edges (`find_transitions(state, None)`) from a
+set of states, with a `Vec` as the work stack. The `visited` set is a
+`HashSet<i32>` that starts as the input set and is returned as the result;
+`insert` both checks and records a state in O(1), so each state is pushed at
+most once. A missing table entry is an `Err`, which is treated as
+"no transitions" and skipped.
 
-### 8.2 Subset construction, lazily (`NFA::to_dfa`)
+### 8.2 Subset construction, lazily and cached (`NFA::to_dfa`)
 
 A DFA state is a `HashSet<i32>` of NFA states. `to_dfa` computes only the
 start state (`ε-closure({start})`) and returns a `DFA` whose transition
@@ -676,18 +700,26 @@ function is a closure:
 δ_DFA(S, c) = ε-closure( ⋃_{s ∈ S} δ_NFA(s, c) )
 ```
 
-The full DFA transition table is **never materialised**: each step of
-`Recognizer::accepts` calls the closure, which computes the next subset on
-the spot. This is effectively the "on-the-fly subset construction" (NFA
-simulation with state sets):
+The DFA is never built in full up front. Instead it is built **on demand
+and cached** (the approach RE2 and Rust's `regex` crate use for their lazy
+DFAs). `DFA` keeps a `Cache` behind a `RefCell`, so matching can fill it
+through `&self`:
 
-* There is no up-front cost and no exponential blow-up in the number of DFA
-  states: only subsets actually reached by the input are ever built.
-* The price is that the same subsets are recomputed for every character of
-  every input string; there is no cache of seen `(set, symbol)` pairs.
-* The empty set acts as the dead state: once reached, it stays empty.
-* A DFA state accepts if it contains at least one NFA accept state
-  (`accept_states ∩ current ≠ ∅`).
+* Each distinct set of NFA states gets a number (`StateId`) the first time
+  it is reached. The set is keyed as a `BTreeSet<i32>`, because `HashSet`
+  is not itself hashable. The start state is always number 0.
+* For each state the cache also stores whether it accepts (contains an NFA
+  accept state, `accept_states ∩ set ≠ ∅`) and whether it is dead (the
+  empty set), so neither needs a set operation during matching.
+* `next_state(id, c)` looks up `(id, c)`. On a miss it runs the closure
+  above once, numbers the resulting set and stores the transition. After
+  that the same step is a single hash lookup, for this and every later
+  input string.
+* There is still no up-front cost and no exponential blow-up: only states
+  the input actually reaches are ever built.
+* The empty set is the dead state: once reached it stays empty, so
+  `Recognizer::accepts` returns `false` right away without reading the rest
+  of the input.
 
 Reachable DFA states for the example `a(b|c)*`:
 
@@ -719,10 +751,12 @@ stateDiagram-v2
 ### 8.3 Recognizer (`dfa.rs`)
 
 `DFA::recognizer()` creates a fresh `Recognizer` borrowing the DFA, with
-`current_state` set to the start set. `accepts(&[u8])` applies one transition
-per byte and checks the final set. A new recognizer is created for every
-input string, so matches are independent and the `Regex` is never mutated
-(`matches` takes `&self`).
+`current_state` set to the start state id. `accepts(&[u8])` makes one cached
+transition per byte, stops early in the dead state and checks whether the
+final state accepts. A new recognizer is created for every input string, so
+matches are independent. `matches` takes `&self`: the only thing that
+changes between strings is the DFA cache, and it only ever grows with
+states and transitions that are correct for every input.
 
 ## 9. Error handling
 
@@ -749,22 +783,30 @@ Let *m* be the length of the regex and *n* the length of an input string.
 | Scanning, parsing | O(m) | One pass, one token of look-ahead; recursion depth grows with nesting and with the length of concatenations |
 | NFA construction | O(m) states, O(m²) time worst case | At most 2 states per character and 1 per `\|`/`*`; but `union_operator`/`create_skeleton` clone the whole transition table at every inner node |
 | DFA construction | O(m) | Only the start closure |
-| Matching one string | O(n · m²) worst case | Per byte: one lookup per NFA state in the set, then an ε-closure whose `visited` list uses a linear `contains` |
+| Matching one string | O(n) once the cache is warm; O(n · m log m) worst case | A cached step is one hash lookup. A cache miss looks up each NFA state in the set (at most m), takes the ε-closure in O(m) and builds the O(m log m) `BTreeSet` key. Each `(state, byte)` pair misses only once for the lifetime of the `Regex`, so there are at most n misses per string |
 
-Memory after compilation is O(m): the NFA table plus one state set per
-active recognizer.
+Memory after compilation is O(m): the NFA table plus the start state. The
+cache then grows with every new DFA state the input reaches: at most one
+state per input byte, each storing up to m NFA states. It is never emptied
+while the program runs.
+
+Measured with a release build on two 200,000-character strings, the cache
+took `(a|…|z)*(a|…|z)*` from 2.81 s to 0.21 s and the integer regex of the
+user guide from 0.46 s to under 0.01 s (the second input fails on its first
+character, so the dead-state check stops matching there).
 
 ## 11. Known limitations
 
-* No caching of DFA transitions (section 8.2); long inputs against large
-  regexes redo the same subset computations.
+* The DFA cache has no size limit (section 10). In an interactive session
+  it stays small, but a long-running program feeding many very different
+  strings to one `Regex` would keep every state it ever reached.
 * `rand` is listed under `[dependencies]` although only the tests use it
   (cargo warns about it).
 
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (46 tests), and end-to-end tests in
+`#[cfg(test)] mod tests` blocks (50 tests), and end-to-end tests in
 `tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
@@ -772,8 +814,8 @@ active recognizer.
 | --- | --- |
 | `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
 | `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; token printing |
-| `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start/accept sets |
-| `dfa.rs` | Step-by-step transitions, accept and reject for `ab` |
+| `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
+| `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
 
@@ -815,9 +857,11 @@ tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
   separate.
 * Fragments keep a *set* of accept states, which avoids extra ε-states for
   union and star.
-* The DFA is built lazily with closures instead of a precomputed table.
-  This avoids the potential exponential number of DFA states and makes
-  compilation instant, at the cost of recomputing state sets per character.
+* The DFA is built lazily, with the closure as the transition function, and
+  each state and transition is cached the first time it is reached. Lazy
+  construction avoids the potential exponential number of DFA states and
+  keeps compilation instant; the cache makes repeated steps a single lookup,
+  so warm matching runs in time linear in the input.
 * Transition functions are stored as boxed closures (`Box<dyn Fn>`) that own
   the previous stage, so ownership flows one way and no lifetimes or
   reference counting are needed in the automaton types.
