@@ -60,9 +60,9 @@ fn main() {
     pub fn run(config: Config) -> MyResult<()> {
         // Checked before both modes: tokens hold one byte, so non-ASCII
         // characters would be truncated by the token dump too
+        // Errors are returned, so main() prints them to stderr and exits with 1
         if !config.regex.is_ascii() {
-            println!("Regular expression must contain valid ASCII characters only. Try again");
-            return Ok(());
+            return Err("Regular expression must contain valid ASCII characters only.".into());
         };
         if config.print_tokens {
             let scanner = Scanner::new(config.regex);
@@ -70,6 +70,7 @@ fn main() {
             parser.print_tokens();
         } else {
             match Regex::new(config.regex.to_string()) {
+                Err(err) => return Err(err.into()),
                 Ok(regex) => {
                     println!("Regex read successfully");
                     let mut empty_strings = 0;
@@ -107,15 +108,12 @@ fn main() {
                         match regex.matches(input.to_string()) {
                             Ok(true) => println!("ACCEPT"),
                             Ok(false) => println!("REJECT"),
-                            Err(_) => println!(
+                            // A warning, not an answer: stdout only gets answers
+                            Err(_) => eprintln!(
                                 "The string must contain valid ASCII characters only. Try again"
                             ),
                         }
                     }
-                }
-                Err(err) => {
-                    println!("{}", err);
-                    return Ok(());
                 }
             };
         };

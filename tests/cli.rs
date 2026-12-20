@@ -5,24 +5,43 @@ fn cli() -> Command {
     Command::cargo_bin("kleene-re").unwrap()
 }
 
-#[test]
-fn trailing_backslash_is_a_parse_error() {
+/// Asserts that `regex` is rejected with exit code 1, the message on stderr
+/// and nothing on stdout
+fn assert_regex_error(regex: &str, message: &str) {
     cli()
-        .arg("a\\")
+        .arg(regex)
         .assert()
-        .success()
-        .stdout(predicate::str::contains("Parsing error"))
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(message))
         .stderr(predicate::str::contains("panicked").not());
 }
 
 #[test]
+fn trailing_backslash_is_a_parse_error() {
+    assert_regex_error("a\\", "Parsing error");
+}
+
+#[test]
 fn lone_backslash_is_a_parse_error() {
-    cli()
-        .arg("\\")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Parsing error"))
-        .stderr(predicate::str::contains("panicked").not());
+    assert_regex_error("\\", "Parsing error");
+}
+
+#[test]
+fn syntax_error_goes_to_stderr_with_exit_code_1() {
+    assert_regex_error("(a", "Parsing error");
+}
+
+#[test]
+fn non_ascii_regex_goes_to_stderr_with_exit_code_1() {
+    assert_regex_error("aλ", "must contain valid ASCII characters only");
+}
+
+#[test]
+fn too_deep_nesting_goes_to_stderr_with_exit_code_1() {
+    let regex = format!("{}a{}", "(".repeat(201), ")".repeat(201));
+    assert_regex_error(&regex, "nested too deeply");
 }
 
 #[test]
@@ -42,11 +61,12 @@ fn print_tokens_rejects_non_ascii_regex() {
         cli()
             .args(["aλ", flag])
             .assert()
-            .success()
-            .stdout(predicate::str::contains(
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains(
                 "Regular expression must contain valid ASCII characters only",
             ))
-            .stdout(predicate::str::contains("Token(").not());
+            .stdout("");
     }
 }
 
@@ -90,7 +110,7 @@ fn non_ascii_input_is_rejected_and_the_loop_continues() {
         .write_stdin("ä\na\n\n\n")
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "The string must contain valid ASCII characters only. Try again",
         ))
         // the next string after the non-ASCII one is still matched
