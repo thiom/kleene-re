@@ -970,3 +970,22 @@ fn a_language_without_characters_can_be_infinite() {
         .success()
         .stdout("infinite\n");
 }
+
+#[test]
+fn a_tiny_cache_gives_the_same_answers() {
+    let regex = "(a|b)*a(a|b)(a|b)(a|b)";
+    let input = "abab\nbbbb\naaaaaaab\nbabbb\nab\n";
+    let expected = "ACCEPT\nREJECT\nACCEPT\nACCEPT\nREJECT\n";
+    for limit in ["2", "5", "100000"] {
+        cli()
+            .args([regex, "--cache-limit", limit])
+            .write_stdin(input)
+            .assert()
+            .success()
+            .stdout(expected);
+    }
+    assert_regex_error_with_args(
+        &["a", "--cache-limit", "lots"],
+        "--cache-limit needs a number of states, not 'lots'",
+    );
+}

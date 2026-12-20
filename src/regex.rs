@@ -91,8 +91,10 @@ impl Regex {
             }
         }
         sets.extend(characters.into_iter().map(CharSet::single));
+        let mut dfa = nfa.to_dfa();
+        dfa.set_limit(options.cache_limit);
         Ok(Regex {
-            dfa: nfa.to_dfa(),
+            dfa,
             groups: charset::groups(&sets, options.alphabet),
             alphabet: options.alphabet,
         })
@@ -110,6 +112,12 @@ impl Regex {
 
     pub(crate) fn dfa(&self) -> &DFA {
         &self.dfa
+    }
+
+    /// How many DFA states are cached now, and how many times the cache has
+    /// been emptied because it was full (see `Options::cache_limit`)
+    pub fn cache_stats(&self) -> (usize, usize) {
+        (self.dfa.cached_states(), self.dfa.cache_clears())
     }
 
     /// Is `string` in the language of the regex? The whole string must
@@ -572,6 +580,76 @@ mod tests {
         assert_eq!(
             error,
             "Parsing error at position 4: '*' has nothing to repeat\n  ää|*\n     ^"
+        );
+    }
+
+    fn limited(regex: &str, cache_limit: usize) -> Regex {
+        let options = Options {
+            cache_limit,
+            ..Options::default()
+        };
+        Regex::with_options(regex, options).unwrap()
+    }
+
+    #[test]
+    fn a_small_cache_gives_the_same_answers() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(34);
+        // "the 8th character from the end is a": 256 DFA states
+        let regex = format!("(a|b)*a{}", "(a|b)".repeat(7));
+        let (full, small) = (limited(&regex, 1_000_000), limited(&regex, 10));
+        for _ in 0..300 {
+            let input: String = (0..rng.gen_range(0..60))
+                .map(|_| if rng.gen_bool(0.5) { 'a' } else { 'b' })
+                .collect();
+            assert_eq!(small.matches(&input), full.matches(&input), "{}", input);
+            assert!(small.cache_stats().0 <= 10);
+        }
+        assert!(small.cache_stats().1 > 0, "the small cache was emptied");
+        assert!(full.cache_stats().0 > 200);
+        assert_eq!(full.cache_stats().1, 0);
+    }
+
+    #[test]
+    fn the_cache_stays_bounded_on_long_input() {
+        let regex = limited(&format!("(a|b)*a{}", "(a|b)".repeat(11)), 100);
+        // pseudo-random a's and b's reach far more than 100 of the 4,096
+        // DFA states
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(35);
+        let input: String = (0..20_000)
+            .map(|_| if rng.gen_bool(0.5) { 'a' } else { 'b' })
+            .collect();
+        regex.matches(&input).unwrap();
+        let (cached, clears) = regex.cache_stats();
+        assert!(cached <= 100 && clears > 0, "{} {}", cached, clears);
+    }
+
+    #[test]
+    fn many_different_characters_also_fill_the_cache() {
+        // one state, but a transition for every character seen
+        let options = Options {
+            syntax: Syntax::Extended,
+            alphabet: Alphabet::Unicode,
+            cache_limit: 2,
+            ..Options::default()
+        };
+        let any = Regex::with_options(".*", options).unwrap();
+        let input: String = ('\u{100}'..'\u{2000}').collect();
+        assert_eq!(any.matches(&input), Ok(true));
+        assert!(any.cache_stats().1 > 0);
+    }
+
+    #[test]
+    fn the_automaton_is_complete_after_the_cache_was_emptied() {
+        let regex = format!("(a|b)*a{}", "(a|b)".repeat(5));
+        let small = limited(&regex, 3);
+        small.matches("abababbbabababaaaab").unwrap();
+        assert!(small.cache_stats().1 > 0);
+        let fresh = Regex::new(&regex).unwrap();
+        assert_eq!(
+            crate::automaton::Automaton::new(&small).minimized(),
+            crate::automaton::Automaton::new(&fresh).minimized()
         );
     }
 

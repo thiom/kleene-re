@@ -64,9 +64,9 @@ impl NFA {
     pub fn to_dfa(self) -> DFA {
         let start = self.transform_transitions(vec![self.start_state].into_iter().collect());
         let accept = self.accept_states.clone();
-        let transition_set = move |set: HashSet<i32>, character: char| {
+        let transition_set = move |set: &[i32], character: char| {
             let mut result = HashSet::<i32>::new();
-            for state in set {
+            for &state in set {
                 result.extend(self.find_transitions(state, character));
             }
             self.transform_transitions(result)

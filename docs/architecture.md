@@ -182,8 +182,8 @@ which depends on the library. The library's public API is small:
 
 | Item | What it is |
 | --- | --- |
-| `Regex` | `new`, `with_syntax`, `with_options` compile; `matches` answers for one string; `alphabet` |
-| `Options`, `Syntax`, `Alphabet` | How a regex is read: `Classic` or `Extended` syntax, searching, `Ascii` or `Unicode` |
+| `Regex` | `new`, `with_syntax`, `with_options` compile; `matches` answers for one string; `alphabet`; `cache_stats` (cached DFA states, times the cache was emptied) |
+| `Options`, `Syntax`, `Alphabet` | How a regex is read and run: `Classic` or `Extended` syntax, searching, `Ascii` or `Unicode`, and the cache limit (`cache_limit`, default 100,000 DFA states) |
 | `Automaton`, `Combine` | The complete DFA of a regex: `new`, `accepts`, `complement`, `product`, `minimized`, `len`, `dead_states`, `is_infinite` |
 | `language` | `shortest_strings`, `shortest_difference` (`Difference`), `count_strings`, `count_all_strings` (`Natural`) |
 | `graph` | `nfa_graph`, `dfa_graph` (`Graph`), `to_dot`, `to_mermaid` |
@@ -553,7 +553,7 @@ The function-typed fields have these exact signatures:
 | --- | --- | --- |
 | `NFAFragment.transitions`, `NFA.transitions` | `HashMap<i32, Vec<(Label, i32)>>` | state → its transitions; a `Label` is `Epsilon`, one `Char` or a `Set` (`CharSet`), so a `.` over Unicode is one edge, not a million. The NFA takes over the fragment's table as it is |
 | `DFA.transitions` | `Box<dyn Fn(HashSet<i32>, char) -> HashSet<i32> + Send>` | Closure that owns the `NFA`; computes the next DFA state on demand |
-| `DFA.cache` | `RefCell<Cache>` | DFA states numbered as they are discovered (`StateId = usize`) and the transitions computed so far |
+| `DFA.cache` | `RefCell<Cache>` | DFA states numbered as they are discovered (`StateId = usize`), each kept once as a sorted `Arc<[i32]>` shared by the index and the list, and the transitions computed so far; emptied when full (section 8.2) |
 
 Ownership moves along the pipeline: `to_nfa(self)` moves the fragment's table
 into the NFA closure, and `to_dfa(self)` moves the whole NFA into the DFA
@@ -1089,7 +1089,7 @@ most once. A missing table entry is an `Err`, which is treated as
 
 ### 8.2 Subset construction, lazily and cached (`NFA::to_dfa`)
 
-A DFA state is a `HashSet<i32>` of NFA states. `to_dfa` computes only the
+A DFA state is a set of NFA states. `to_dfa` computes only the
 start state (`ε-closure({start})`) and returns a `DFA` whose transition
 function is a closure:
 
@@ -1103,8 +1103,9 @@ DFAs). `DFA` keeps a `Cache` behind a `RefCell`, so matching can fill it
 through `&self`:
 
 * Each distinct set of NFA states gets a number (`StateId`) the first time
-  it is reached. The set is keyed as a `BTreeSet<i32>`, because `HashSet`
-  is not itself hashable. The start state is always number 0.
+  it is reached. The set is stored once, as a sorted slice (`Arc<[i32]>`)
+  that serves both as the key of the index and as the entry in the list of
+  states. The start state is always number 0.
 * For each state the cache also stores whether it accepts (contains an NFA
   accept state, `accept_states ∩ set ≠ ∅`) and whether it is dead (the
   empty set), so neither needs a set operation during matching.
@@ -1114,6 +1115,40 @@ through `&self`:
   input string.
 * There is still no up-front cost and no exponential blow-up: only states
   the input actually reaches are ever built.
+* **The cache has a limit** (`Options::cache_limit`, `--cache-limit`,
+  default 100,000 states, and 64 times as many transitions). While
+  matching, `Recognizer` steps with `DFA::step`: when the next state is new
+  and the cache is full, the cache is **emptied** and filled again,
+  starting with the start state (number 0 again) and the state just
+  reached. Answers never change, since every state can be computed again,
+  but memory stays bounded in a long-running program however much input
+  goes through one `Regex`. The ids from before the clear are no longer
+  valid, which only matters to whoever holds one: a recognizer holds just
+  its current state, which it gets back from `step`. `Automaton::new`
+  explores the whole DFA and keeps the ids it gets, so it uses
+  `next_state`, which never empties the cache (the complete automaton has
+  its own table anyway).
+
+  Emptying is the approach RE2 takes. Its cost shows when the input keeps
+  reaching more states than the limit: then most steps are cache misses,
+  about 3 µs each in a release build. Matching a 2-million-character string
+  of a's and b's against "the n-th character from the end is `a`":
+
+  | n (DFA states) | Limit | Time | Memory |
+  | --- | --- | --- | --- |
+  | 16 (65,536) | none (before the limit) | 0.74 s | 82 MB |
+  | 16 (65,536) | 100,000 (default) | 0.54 s | 38 MB |
+  | 16 (65,536) | 10,000 | 6.9 s | 24 MB |
+  | 18 (262,144) | none (before the limit) | 3.18 s | 311 MB |
+  | 18 (262,144) | 1,000,000 | 2.34 s | 142 MB |
+  | 18 (262,144) | 100,000 (default) | 7.1 s | 93 MB |
+
+  The default is large enough that every automaton that fitted in memory
+  comfortably before is not affected; storing each set once (instead of a
+  `HashSet` plus a `BTreeSet` key, as before) halved the memory per state
+  at the same time, which is why n = 16 is faster and smaller than before
+  the limit existed. A first default of 10,000 states made n = 16 thirteen
+  times slower, so it was raised.
 * The empty set is the dead state: once reached it stays empty, so
   `Recognizer::accepts` returns `false` right away without reading the rest
   of the input.
@@ -1628,6 +1663,7 @@ endings.
 | `--to-regex` on an empty language, a language with "other" characters, or one whose regex would be too long or too deep | `to_regex` returns a `ToRegexError`, `main.rs` explains it | A message saying why and, for long ones, suggesting `--graph min-dfa`; exit code 2 |
 | `--count` with something other than a non-negative whole number or `all` | `get_args` in `main.rs` | `--count needs a length or 'all', not '…'`, exit code 2 |
 | `--examples` with something other than a non-negative whole number | `get_args` in `main.rs` | `--examples needs a number of strings, not '…'`, exit code 2 |
+| `--cache-limit` with something other than a non-negative whole number | `get_args` in `main.rs` | `--cache-limit needs a number of states, not '…'`, exit code 2 |
 | stdout closed by the reader (e.g. `\| head -1`) | `writeln!` returns `BrokenPipe`, `main()` checks for it | Nothing; the program stops with exit code 0, like other command-line tools |
 
 Errors inside the engine are `Result<_, String>`. In `main.rs`, `run()`
@@ -1659,8 +1695,8 @@ Let *m* be the length of the regex and *n* the length of an input string.
 
 Memory after compilation is O(m): the NFA table plus the start state. The
 cache then grows with every new DFA state the input reaches: at most one
-state per input byte, each storing up to m NFA states. It is never emptied
-while the program runs.
+state per input character, each storing up to m NFA states, and at most
+`cache_limit` states (default 100,000) before it is emptied (section 8.2).
 
 Measured with a release build on two 200,000-character strings, the cache
 took `(a|…|z)*(a|…|z)*` from 2.81 s to 0.21 s and an integer regex (the
@@ -1689,9 +1725,12 @@ strings (18,000 cases).
   match positions. With `-S` every regex is searched, so a whole-string
   condition cannot be combined with a search except by writing `.*`
   by hand with `-E`.
-* The DFA cache has no size limit (section 11). In an interactive session
-  it stays small, but a long-running program feeding many very different
-  strings to one `Regex` would keep every state it ever reached.
+* The DFA cache is limited by its number of states, not by bytes: a state
+  of a long regex holds more NFA states, so the memory at the limit grows
+  with the regex (about 1 KB per state for "the 18th character from the
+  end"). When the input keeps needing more states than the limit, matching
+  slows down to a cache miss per character instead of failing; there is no
+  fallback to a different algorithm.
 * `--to-regex` gives a correct regex, not a short one, and refuses
   languages whose regex would be over a million characters; for very large
   automata finding that out takes up to about 20 s. Without `-E` it cannot
@@ -1717,10 +1756,10 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs four kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (148 in the library, 12 in `main.rs`),
-end-to-end tests in `tests/cli.rs` (73 tests) that run the compiled
+`#[cfg(test)] mod tests` blocks (152 in the library, 12 in `main.rs`),
+end-to-end tests in `tests/cli.rs` (74 tests) that run the compiled
 `kleene-re` binary with `assert_cmd`, feed it stdin and check
-stdout/stderr, tests in `tests/library.rs` (5 tests) that use only the
+stdout/stderr, tests in `tests/library.rs` (6 tests) that use only the
 library's public API, as another crate would, and the examples in the
 library's documentation (7 doc tests).
 
@@ -1737,10 +1776,10 @@ library's documentation (7 doc tests).
 | `natural.rs` | Zero and small numbers, `add_scaled` with carries, 2²⁰⁰ and 128²⁰ (checked against exact integer arithmetic), zero limbs inside a number |
 | `language.rs` | Counting: simple languages (also 2¹⁰⁰), the Fibonacci numbers for "no `aa`", complements counting all 128 ASCII characters (128²⁰ − 1), whole finite and infinite languages, and agreement with brute force (every string over `a`, `b` up to length 6) on 200 random regexes. Display order (printable first); complement (listing, matching, double complement); intersection; difference, and that it equals a regex for the same language; empty languages (no strings, all equivalent); products of automata with different characters keep the "other" column; a difference that only an "other" character shows. Shortest strings in shortlex order; all strings of finite languages; the empty string; limit 0; a shortest string 30 characters long found directly; gaps between lengths; every listed string is accepted and the list is strictly increasing. Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column. Searching: matches anywhere, ε matches everything, and no extra columns |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column. Searching: matches anywhere, ε matches everything, and no extra columns. The cache limit: a cache of 10 states gives the same answers as an unlimited one on 300 random strings and is emptied; on 20,000 random characters it never holds more than its limit; many different characters fill it too; the complete automaton is the same after the cache was emptied |
 | `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement. The description mentions `-S` |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters; `-S` matches anywhere in the line, with `--filter` prints the lines like `grep` (also with `--minus` and `--not`), and works with `--count`, `--equiv` and `--to-regex` |
-| `tests/library.rs` | The public API: matching in both syntaxes and with searching, errors, moving a `Regex` to another thread, language operations, minimisation, `to_regex`, graphs and tokens, and Unicode options |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters; `-S` matches anywhere in the line, with `--filter` prints the lines like `grep` (also with `--minus` and `--not`), and works with `--count`, `--equiv` and `--to-regex`; `--cache-limit` 2, 5 and 100000 give the same answers, and a bad value is an error |
+| `tests/library.rs` | The public API: matching in both syntaxes and with searching, errors, moving a `Regex` to another thread, language operations, minimisation, `to_regex`, graphs and tokens, and Unicode options, and a limited cache |
 | Unicode (`charset.rs`, `regex.rs`, `language.rs`, `to_regex.rs`, `graph.rs`, `tests/cli.rs`) | Set operations, the surrogate gap, display order, classes written short in either alphabet, the groups of characters; Unicode matching (`.` on any character, Greek ranges, escapes) and ASCII refusing it; error positions in characters; counts over Unicode (1,112,064, 1,112,063, 25), listing in display order and 100,000 strings of `..` without walking all of Unicode, differences only a non-ASCII character shows; `to_regex` over Unicode and a round trip on 200 random Unicode regexes and their complements; Unicode graph labels; `-U` in the CLI, invalid UTF-8 lines refused; a language without characters that is infinite |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own

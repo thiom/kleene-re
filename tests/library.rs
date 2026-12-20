@@ -96,3 +96,15 @@ fn unicode() {
     assert_eq!(language::count_strings(&not_a, 1).to_string(), "1112063");
     assert!(not_a.accepts("日"));
 }
+
+#[test]
+fn the_cache_can_be_limited() {
+    let options = Options {
+        cache_limit: 4,
+        ..Options::default()
+    };
+    let regex = Regex::with_options("(a|b)*a(a|b)(a|b)", options).unwrap();
+    assert_eq!(regex.matches("bbabaabbbaab"), Ok(true));
+    let (cached, clears) = regex.cache_stats();
+    assert!(cached <= 4 && clears > 0);
+}

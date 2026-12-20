@@ -12,8 +12,9 @@ pub enum Syntax {
     Extended,
 }
 
-/// How a regex is read. The default is the classic syntax, whole-string
-/// matching and the ASCII alphabet.
+/// How a regex is read and run. The default is the classic syntax,
+/// whole-string matching, the ASCII alphabet and a cache of 100,000 DFA
+/// states.
 ///
 /// ```
 /// use kleene_re::{Alphabet, Options, Regex, Syntax};
@@ -26,7 +27,7 @@ pub enum Syntax {
 /// let regex = Regex::with_options("[äöå]+", options).unwrap();
 /// assert_eq!(regex.matches("äö"), Ok(true));
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Options {
     /// Which syntax to read
     pub syntax: Syntax,
@@ -34,4 +35,23 @@ pub struct Options {
     pub search: bool,
     /// The characters strings are made of (-U for Unicode)
     pub alphabet: Alphabet,
+    /// The most DFA states a `Regex` keeps cached while matching (default
+    /// 100,000, about 100 MB at most). When the cache is full it is emptied and built again, so
+    /// memory stays bounded in a long-running program; a small limit only
+    /// costs speed, never correctness
+    pub cache_limit: usize,
+}
+
+/// The default `Options::cache_limit`
+pub const DEFAULT_CACHE_LIMIT: usize = 100_000;
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            syntax: Syntax::default(),
+            search: false,
+            alphabet: Alphabet::default(),
+            cache_limit: DEFAULT_CACHE_LIMIT,
+        }
+    }
 }

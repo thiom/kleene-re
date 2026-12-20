@@ -43,6 +43,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-m`, `--minus REGEX2` | Language operation: leave out strings REGEX2 accepts; can be repeated (section 10) |
 | `--not` | Language operation: take every string REGEX does *not* accept (section 10) |
 | `-U`, `--unicode` | Strings are made of any Unicode characters, not only ASCII (section 2) |
+| `--cache-limit N` | Keep at most N DFA states cached while matching (default 100000); see below |
 | `--empty` | Check whether the language is empty and exit (section 10) |
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
@@ -200,6 +201,12 @@ $ kleene-re -U -E 'ä' --not --to-regex
   unless `-U` is given.
 * Parentheses can be nested at most 200 levels deep. The length of the regex
   is not limited.
+* The program builds the DFA it matches with as the input needs it, and
+  keeps what it has built. It keeps at most 100,000 states
+  (`--cache-limit`); when that is full it starts over. Answers are never
+  affected, only speed: only regexes like "the 18th character from the end
+  is `a`", whose DFA has hundreds of thousands of states, ever reach the
+  limit. A smaller limit uses less memory and runs slower on such regexes.
 * With `-E`, a count in `{n,m}` is at most 1000, and the regex written out
   may have at most 10,000 characters and classes: `(a{1000}){10}` is
   allowed, `(a{1000}){11}` is not.
@@ -660,6 +667,7 @@ There are three cases where no regex is printed:
 | `The regex would be longer than 1000000 characters: …` | `--to-regex` on a language whose regex would be too long (section 12) |
 | `--count needs a length or 'all', not '…'` | `--count` was given something other than a whole number ≥ 0 or `all` |
 | `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |
+| `--cache-limit needs a number of states, not '…'` | `--cache-limit` was given something other than a whole number ≥ 0 |
 
 Positions count characters from 1. A parsing error also shows the regex
 with a `^` under the position (for a long regex, the part around it):

@@ -49,6 +49,8 @@ pub struct Config {
     unicode: bool,
     /// Let every regex match anywhere inside a string (-S)
     search: bool,
+    /// The most DFA states kept cached while matching (--cache-limit)
+    cache_limit: usize,
 }
 
 /// What --count counts
@@ -73,6 +75,7 @@ impl Config {
             } else {
                 Alphabet::Ascii
             },
+            cache_limit: self.cache_limit,
         }
     }
 
@@ -345,6 +348,16 @@ fn get_args() -> MyResult<Config> {
                 ),
         )
         .arg(
+            Arg::with_name("cache_limit")
+                .long("cache-limit")
+                .value_name("STATES")
+                .takes_value(true)
+                .help(
+                    "The most DFA states kept cached while matching (default 100000); when the \
+                     cache is full it is emptied, which bounds memory but costs speed",
+                ),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -425,6 +438,12 @@ fn get_args() -> MyResult<Config> {
         extended: matches.is_present("extended"),
         unicode: matches.is_present("unicode"),
         search: matches.is_present("search"),
+        cache_limit: match matches.value_of("cache_limit") {
+            None => Options::default().cache_limit,
+            Some(n) => n
+                .parse()
+                .map_err(|_| format!("--cache-limit needs a number of states, not '{}'", n))?,
+        },
     })
 }
 
@@ -912,6 +931,7 @@ mod tests {
             extended: false,
             unicode: false,
             search: false,
+            cache_limit: Options::default().cache_limit,
         }
     }
 
