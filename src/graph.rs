@@ -2,7 +2,6 @@
 
 use crate::automaton::Automaton;
 use crate::parser::Parser;
-use crate::regex::Regex;
 use crate::scanner::Scanner;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -51,11 +50,10 @@ pub fn nfa_graph(regex: &str) -> Result<Graph, String> {
     })
 }
 
-/// The DFA from the subset construction, complete except for the dead state
-/// (and any other state that can no longer accept): a missing transition
-/// means the string is rejected
-pub fn dfa_graph(regex: &Regex) -> Graph {
-    let automaton = Automaton::new(regex);
+/// A DFA (the one from the subset construction, or the minimal one),
+/// without the dead state and any other state that can no longer accept: a
+/// missing transition means the string is rejected
+pub fn dfa_graph(automaton: &Automaton) -> Graph {
     let live = automaton.live();
     // Keep the live states (and always the start), numbered in order
     let mut number = vec![None; automaton.len()];
@@ -183,6 +181,24 @@ pub fn to_mermaid(graph: &Graph) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regex::Regex;
+
+    fn dfa(regex: &str) -> Automaton {
+        Automaton::new(&Regex::new(regex).unwrap())
+    }
+
+    #[test]
+    fn minimal_dfa_graph() {
+        // (a|b)*: one accepting state with a loop
+        assert_eq!(
+            dfa_graph(&dfa("(a|b)*").minimized()),
+            Graph {
+                states: 1,
+                accepting: vec![true],
+                edges: vec![edge(0, 0, "a b")],
+            }
+        );
+    }
 
     fn edge(from: usize, to: usize, label: &str) -> (usize, usize, String) {
         (from, to, label.to_string())
@@ -223,7 +239,7 @@ mod tests {
     fn dfa_leaves_out_the_dead_state() {
         // a(b|c)*: start -a-> accepting state, which loops on b and c
         // (the subset construction may split it into a few states)
-        let graph = dfa_graph(&Regex::new("a(b|c)*").unwrap());
+        let graph = dfa_graph(&dfa("a(b|c)*"));
         assert!(!graph.accepting[0]);
         assert!(graph.accepting[1..].iter().all(|&a| a));
         assert_eq!(graph.edges[0], edge(0, 1, "a"));
@@ -236,7 +252,7 @@ mod tests {
         // (a|b)* gets separate states for "start", "after a" and "after b",
         // which all behave the same; minimisation would merge them
         assert_eq!(
-            dfa_graph(&Regex::new("(a|b)*").unwrap()),
+            dfa_graph(&dfa("(a|b)*")),
             Graph {
                 states: 3,
                 accepting: vec![true, true, true],
@@ -255,7 +271,7 @@ mod tests {
     #[test]
     fn dfa_of_a_single_character() {
         assert_eq!(
-            dfa_graph(&Regex::new("x").unwrap()),
+            dfa_graph(&dfa("x")),
             Graph {
                 states: 2,
                 accepting: vec![false, true],

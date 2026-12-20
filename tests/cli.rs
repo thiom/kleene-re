@@ -445,6 +445,51 @@ fn assert_regex_error_with_args(args: &[&str], message: &str) {
 }
 
 #[test]
+fn stats_prints_the_sizes_of_the_automata() {
+    cli()
+        .args(["a(b|c)*", "--stats"])
+        .write_stdin("this is not read\n")
+        .assert()
+        .success()
+        .stdout("NFA:          8\nDFA:          5 (1 dead)\nminimal DFA:  3 (1 dead)\n");
+    cli()
+        .args(["(a|b)*", "-s"])
+        .assert()
+        .success()
+        .stdout("NFA:          6\nDFA:          3\nminimal DFA:  1\n");
+}
+
+#[test]
+fn graph_of_the_minimal_dfa() {
+    cli()
+        .args(["(a|b)*", "--graph", "min-dfa"])
+        .assert()
+        .success()
+        .stdout(
+            "digraph MinimalDFA {\n    rankdir=LR;\n    node [shape=circle];\n    \
+             start [shape=point];\n    start -> 0;\n    0 [shape=doublecircle];\n    \
+             0 -> 0 [label=\"a b\"];\n}\n",
+        );
+}
+
+#[test]
+fn stats_cannot_be_combined_with_other_modes() {
+    for other in [
+        vec!["-t"],
+        vec!["-e", "a"],
+        vec!["-n", "2"],
+        vec!["-g", "dfa"],
+    ] {
+        cli()
+            .args(["a", "--stats"])
+            .args(other)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

@@ -10,6 +10,7 @@ mod regex;
 mod scanner;
 mod tokens;
 
+use crate::automaton::Automaton;
 use crate::parser::Parser;
 use crate::regex::Regex;
 use crate::scanner::Scanner;
@@ -37,6 +38,8 @@ pub struct Config {
     graph: Option<String>,
     /// How to draw it (--format): "dot" or "mermaid"
     format: String,
+    /// Print the sizes of the automata (--stats)
+    stats: bool,
 }
 
 fn main() {
@@ -103,9 +106,17 @@ fn get_args() -> MyResult<Config> {
                 .long("graph")
                 .value_name("AUTOMATON")
                 .takes_value(true)
-                .possible_values(&["nfa", "dfa"])
-                .conflicts_with_all(&["print_tokens", "equiv", "examples"])
+                .possible_values(&["nfa", "dfa", "min-dfa"])
+                .conflicts_with_all(&["print_tokens", "equiv", "examples", "stats"])
                 .help("Prints REGEX's automaton as a graph (see --format)"),
+        )
+        .arg(
+            Arg::with_name("stats")
+                .short("s")
+                .long("stats")
+                .takes_value(false)
+                .conflicts_with_all(&["print_tokens", "equiv", "examples"])
+                .help("Prints the number of states of REGEX's NFA, DFA and minimal DFA"),
         )
         .arg(
             Arg::with_name("format")
@@ -158,6 +169,7 @@ fn get_args() -> MyResult<Config> {
         },
         graph: matches.value_of("graph").map(String::from),
         format: matches.value_of("format").unwrap_or("dot").to_string(),
+        stats: matches.is_present("stats"),
     })
 }
 
@@ -188,11 +200,17 @@ fn run(config: Config) -> MyResult<i32> {
     if let Some(limit) = config.examples {
         return list_examples(&regex, limit, &mut out);
     }
+    if config.stats {
+        return print_stats(&regex, &config.regex, &mut out);
+    }
     if let Some(automaton) = &config.graph {
-        let (graph, name) = if automaton == "nfa" {
-            (graph::nfa_graph(&config.regex)?, "NFA")
-        } else {
-            (graph::dfa_graph(&regex), "DFA")
+        let (graph, name) = match automaton.as_str() {
+            "nfa" => (graph::nfa_graph(&config.regex)?, "NFA"),
+            "dfa" => (graph::dfa_graph(&Automaton::new(&regex)), "DFA"),
+            _ => (
+                graph::dfa_graph(&Automaton::new(&regex).minimized()),
+                "MinimalDFA",
+            ),
         };
         let text = if config.format == "mermaid" {
             graph::to_mermaid(&graph)
@@ -214,6 +232,35 @@ fn run(config: Config) -> MyResult<i32> {
         interactive,
     )?;
     Ok(EXIT_OK)
+}
+
+/// --stats: the number of states of each automaton built from the regex.
+/// The DFAs are complete, so their counts include the dead state, if any
+fn print_stats(regex: &Regex, regex_text: &str, out: &mut impl Write) -> MyResult<i32> {
+    let nfa_states = graph::nfa_graph(regex_text)?.states;
+    let dfa = Automaton::new(regex);
+    let minimal = dfa.minimized();
+    writeln!(out, "NFA:          {}", nfa_states)?;
+    writeln!(
+        out,
+        "DFA:          {}",
+        with_dead(dfa.len(), dfa.dead_states())
+    )?;
+    writeln!(
+        out,
+        "minimal DFA:  {}",
+        with_dead(minimal.len(), minimal.dead_states())
+    )?;
+    Ok(EXIT_OK)
+}
+
+/// "5" or "5 (1 dead)"
+fn with_dead(states: usize, dead: usize) -> String {
+    if dead == 0 {
+        states.to_string()
+    } else {
+        format!("{} ({} dead)", states, dead)
+    }
 }
 
 /// --examples: prints the `limit` shortest strings of the language, one per

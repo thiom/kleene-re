@@ -36,7 +36,8 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-t`, `--print_tokens` | Print the regex's tokens and exit (section 5) |
 | `-e`, `--equiv REGEX2` | Compare the languages of REGEX and REGEX2 and exit (section 6) |
 | `-n`, `--examples N` | List the N shortest strings that REGEX accepts and exit (section 7) |
-| `-g`, `--graph nfa\|dfa` | Print REGEX's NFA or DFA as a graph and exit (section 8) |
+| `-g`, `--graph nfa\|dfa\|min-dfa` | Print REGEX's NFA, DFA or minimal DFA as a graph and exit (section 8) |
+| `-s`, `--stats` | Print the number of states of REGEX's NFA, DFA and minimal DFA and exit (section 9) |
 | `-f`, `--format dot\|mermaid` | Graph format for `--graph`; `dot` (Graphviz) is the default |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
@@ -252,6 +253,9 @@ a moment (about a second).
 * `--graph dfa`: the DFA that matching uses. The dead state is left out, so
   a character with no arrow means the string is rejected. This DFA is not
   minimised: states that behave the same may still be separate.
+* `--graph min-dfa`: the minimal DFA, with the fewest states possible for
+  the language. It is unique: two regexes for the same language (using the
+  same characters) give exactly the same drawing, state numbers included.
 
 States are numbered from 0, which is the start (marked with an arrow from
 nowhere); accepting states are double circles. Each arrow lists every
@@ -288,7 +292,28 @@ flowchart LR
     class start hidden
 ```
 
-## 9. Error messages
+## 9. Automaton sizes
+
+`--stats` prints how many states each automaton has:
+
+```
+$ kleene-re '(a|b)*abb' --stats
+NFA:          12
+DFA:          5
+minimal DFA:  4
+```
+
+The DFA counts include the dead state, which is marked:
+`kleene-re 'a(b|c)*' --stats` shows `DFA: 5 (1 dead)` and
+`minimal DFA: 3 (1 dead)`. The minimal DFA for `(a|b)*abb` is the classic
+four-state example from compiler textbooks; `--graph min-dfa` draws it.
+
+Some languages need large automata whatever the regex: "the n-th character
+from the end is `a`", `(a|b)*a(a|b)…(a|b)`, has a minimal DFA of 2ⁿ states.
+For n = 16 that is 65,536 states, which `--stats` computes in about a
+second and a half.
+
+## 10. Error messages
 
 | Message | Cause |
 | --- | --- |

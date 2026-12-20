@@ -35,7 +35,8 @@ means `(ab)|c`. A string is accepted only if the **whole** string matches.
 Regexes and test strings must be ASCII.
 
 It can also list the shortest strings of a regex's language
-(`--examples N`), draw its NFA or DFA (`--graph`, as Graphviz or Mermaid),
+(`--examples N`), draw its NFA, DFA or minimal DFA (`--graph`, as Graphviz or
+Mermaid), count their states (`--stats`),
 and compare two regexes as languages, showing the shortest string that tells
 them apart:
 
@@ -81,6 +82,7 @@ cargo run -- 'a(b|c)*'          # compile and run
 cargo run -- 'a*' --equiv 'a**'  # compare two regexes
 cargo run -- '(0|1)*1' -n 5     # list the 5 shortest strings
 cargo run -- 'a(b|c)*' -g dfa   # draw the DFA (Graphviz; -f mermaid for Mermaid)
+cargo run -- '(a|b)*abb' -s     # number of states of the NFA, DFA and minimal DFA
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 /// order (0 is the start), with all transitions on the regex's alphabet.
 /// Characters outside the alphabet always lead to the dead state and are
 /// left out.
+#[derive(Debug, PartialEq)]
 pub struct Automaton {
     /// The characters of the regex, in ASCII order
     pub symbols: Vec<u8>,
@@ -55,6 +56,151 @@ impl Automaton {
 
     pub fn len(&self) -> usize {
         self.transitions.len()
+    }
+
+    /// The minimal DFA for the same language (Hopcroft's algorithm).
+    ///
+    /// States start in two blocks, accepting and non-accepting, and a block
+    /// is split whenever some character takes part of it into a block (the
+    /// "splitter") and the rest elsewhere: such states can be told apart by
+    /// what follows. When no block can be split, each block becomes one
+    /// state. Only the smaller half of a split needs to be used as a new
+    /// splitter, which makes this O(n log n · σ).
+    ///
+    /// The result is numbered breadth-first from the start, so it is
+    /// canonical: two regexes for the same language (and alphabet) give
+    /// identical minimal automata.
+    pub fn minimized(&self) -> Automaton {
+        let n = self.len();
+        let k = self.symbols.len();
+        // predecessors[c][t] = states that go to t with symbols[c]
+        let mut predecessors = vec![vec![Vec::new(); n]; k];
+        for (state, row) in self.transitions.iter().enumerate() {
+            for (c, &target) in row.iter().enumerate() {
+                predecessors[c][target].push(state);
+            }
+        }
+
+        let (accepting, rejecting): (Vec<usize>, Vec<usize>) =
+            (0..n).partition(|&state| self.accepting[state]);
+        let mut blocks: Vec<Vec<usize>> = [accepting, rejecting]
+            .into_iter()
+            .filter(|block| !block.is_empty())
+            .collect();
+        let mut block_of = vec![0; n];
+        for (b, block) in blocks.iter().enumerate() {
+            for &state in block {
+                block_of[state] = b;
+            }
+        }
+        // Splitting by one of two blocks also splits by the other, so the
+        // smaller one is enough to start with
+        let mut worklist: Vec<usize> = Vec::new();
+        let mut in_worklist = vec![false; blocks.len()];
+        if blocks.len() == 2 {
+            let smaller = if blocks[0].len() <= blocks[1].len() {
+                0
+            } else {
+                1
+            };
+            worklist.push(smaller);
+            in_worklist[smaller] = true;
+        }
+
+        let mut marked = vec![false; n];
+        while let Some(splitter) = worklist.pop() {
+            in_worklist[splitter] = false;
+            let splitter_states = blocks[splitter].clone();
+            for c in 0..k {
+                // The states that go into the splitter with symbol c, by block.
+                // A DFA has one transition per state and symbol, so no state
+                // is listed twice
+                let mut touched: Vec<(usize, Vec<usize>)> = Vec::new();
+                let mut index_of: std::collections::HashMap<usize, usize> =
+                    std::collections::HashMap::new();
+                for &target in &splitter_states {
+                    for &state in &predecessors[c][target] {
+                        let b = block_of[state];
+                        let i = *index_of.entry(b).or_insert_with(|| {
+                            touched.push((b, Vec::new()));
+                            touched.len() - 1
+                        });
+                        touched[i].1.push(state);
+                    }
+                }
+                for (b, inside) in touched {
+                    if inside.len() == blocks[b].len() {
+                        continue; // the whole block goes there: no split
+                    }
+                    for &state in &inside {
+                        marked[state] = true;
+                    }
+                    let outside: Vec<usize> =
+                        blocks[b].iter().copied().filter(|&s| !marked[s]).collect();
+                    for &state in &inside {
+                        marked[state] = false;
+                    }
+                    let new_block = blocks.len();
+                    for &state in &inside {
+                        block_of[state] = new_block;
+                    }
+                    blocks[b] = outside;
+                    blocks.push(inside);
+                    in_worklist.push(false);
+                    if in_worklist[b] {
+                        // both halves must still be used
+                        worklist.push(new_block);
+                        in_worklist[new_block] = true;
+                    } else {
+                        let smaller = if blocks[b].len() <= blocks[new_block].len() {
+                            b
+                        } else {
+                            new_block
+                        };
+                        worklist.push(smaller);
+                        in_worklist[smaller] = true;
+                    }
+                }
+            }
+        }
+
+        // One state per block, numbered breadth-first from the start's block
+        let mut number: Vec<Option<usize>> = vec![None; blocks.len()];
+        let mut order = vec![block_of[Automaton::START]];
+        number[block_of[Automaton::START]] = Some(0);
+        let mut transitions = Vec::new();
+        let mut next_to_visit = 0;
+        while next_to_visit < order.len() {
+            let representative = blocks[order[next_to_visit]][0];
+            next_to_visit += 1;
+            let row = self.transitions[representative]
+                .iter()
+                .map(|&target| {
+                    let b = block_of[target];
+                    *number[b].get_or_insert_with(|| {
+                        order.push(b);
+                        order.len() - 1
+                    })
+                })
+                .collect();
+            transitions.push(row);
+        }
+        let accepting = order
+            .iter()
+            .map(|&b| self.accepting[blocks[b][0]])
+            .collect();
+        Automaton {
+            symbols: self.symbols.clone(),
+            transitions,
+            accepting,
+        }
+    }
+
+    /// How many states cannot reach acceptance any more (dead states).
+    /// The DFA from the subset construction has at most one (the empty set),
+    /// and so does the minimal DFA
+    pub fn dead_states(&self) -> usize {
+        self.live().iter().filter(|&&live| !live).count()
     }
 
     /// For every state: can an accepting state be reached from it? States
@@ -173,6 +319,173 @@ mod tests {
         }
         // the dead state loops, but that loop does not make it infinite
         assert!(!automaton("abc").is_infinite());
+    }
+
+    /// Runs `automaton` on `input`; characters outside its symbols reject
+    fn accepts(automaton: &Automaton, input: &str) -> bool {
+        let mut state = Automaton::START;
+        for byte in input.bytes() {
+            match automaton.symbols.iter().position(|&s| s == byte) {
+                Some(c) => state = automaton.transitions[state][c],
+                None => return false,
+            }
+        }
+        automaton.accepting[state]
+    }
+
+    #[test]
+    fn minimal_sizes() {
+        let cases = [
+            // (regex, states of the minimal DFA, of which dead)
+            ("(a|b)*", 1, 0),
+            ("a*", 1, 0),
+            ("a(b|c)*", 3, 1),
+            ("(a|b)*abb", 4, 0), // the classic textbook example
+            ("ab|ac", 4, 1),
+            ("", 1, 0),
+            ("x", 3, 1),
+        ];
+        for (regex, states, dead) in cases {
+            let minimal = automaton(regex).minimized();
+            assert_eq!(minimal.len(), states, "{}", regex);
+            assert_eq!(minimal.dead_states(), dead, "{}", regex);
+        }
+    }
+
+    #[test]
+    fn minimisation_merges_equivalent_states() {
+        // the subset construction gives (a|b)* three states that behave alike
+        let dfa = automaton("(a|b)*");
+        assert_eq!(dfa.len(), 3);
+        assert_eq!(dfa.minimized().len(), 1);
+    }
+
+    #[test]
+    fn nth_character_from_the_end_needs_2_to_the_n_states() {
+        for n in 1..=5 {
+            let regex = format!("(a|b)*a{}", "(a|b)".repeat(n - 1));
+            assert_eq!(automaton(&regex).minimized().len(), 1 << n, "n = {}", n);
+        }
+    }
+
+    #[test]
+    fn minimal_automata_of_equivalent_regexes_are_identical() {
+        let pairs = [
+            ("(a|b)*", "(a*b*)*"),
+            ("a*", "a**"),
+            ("(ab)*a", "a(ba)*"),
+            ("colo(u|)r", "color|colour"),
+            ("(a|b)*abb", "(a|b)*(abb)"),
+        ];
+        for (first, second) in pairs {
+            assert_eq!(
+                automaton(first).minimized(),
+                automaton(second).minimized(),
+                "{} vs {}",
+                first,
+                second
+            );
+        }
+    }
+
+    #[test]
+    fn minimisation_keeps_the_language() {
+        let regexes = [
+            "a(b|c)*",
+            "(a|b)*abb",
+            "(ab|ba)*",
+            "x(y|z*)",
+            "(0|(-|)(1|2)(0|1|2)*)",
+        ];
+        let inputs = [
+            "", "a", "ab", "abb", "aabb", "abab", "ba", "abc", "acb", "x", "xy", "xzz", "0", "-1",
+            "-0", "120", "012", "babb",
+        ];
+        for regex in regexes {
+            let dfa = automaton(regex);
+            let minimal = dfa.minimized();
+            assert!(minimal.len() <= dfa.len());
+            for input in inputs {
+                assert_eq!(
+                    accepts(&minimal, input),
+                    accepts(&dfa, input),
+                    "{} {:?}",
+                    regex,
+                    input
+                );
+            }
+        }
+    }
+
+    /// The number of states of the minimal DFA by Moore's algorithm: split
+    /// by (own class, classes of the successors) until nothing changes.
+    /// Slow but simple, as a check on Hopcroft's algorithm
+    fn moore_size(automaton: &Automaton) -> usize {
+        let mut class: Vec<usize> = automaton.accepting.iter().map(|&a| a as usize).collect();
+        loop {
+            let signatures: Vec<(usize, Vec<usize>)> = (0..automaton.len())
+                .map(|s| {
+                    let next = automaton.transitions[s].iter().map(|&t| class[t]).collect();
+                    (class[s], next)
+                })
+                .collect();
+            let mut ids = std::collections::HashMap::new();
+            let refined: Vec<usize> = signatures
+                .iter()
+                .map(|sig| {
+                    let next_id = ids.len();
+                    *ids.entry(sig.clone()).or_insert(next_id)
+                })
+                .collect();
+            let count = ids.len();
+            let previous = class.iter().collect::<std::collections::HashSet<_>>().len();
+            class = refined;
+            if count == previous {
+                return count;
+            }
+        }
+    }
+
+    /// A random regex over {a, b, c} of the given depth
+    fn random_regex(rng: &mut impl rand::Rng, depth: u32) -> String {
+        let choice = if depth == 0 { 0 } else { rng.gen_range(0..5) };
+        match choice {
+            0 => ["a", "b", "c", "()"][rng.gen_range(0..4)].to_string(),
+            1 => format!(
+                "{}{}",
+                random_regex(rng, depth - 1),
+                random_regex(rng, depth - 1)
+            ),
+            2 => format!(
+                "({}|{})",
+                random_regex(rng, depth - 1),
+                random_regex(rng, depth - 1)
+            ),
+            3 => format!("({})*", random_regex(rng, depth - 1)),
+            _ => random_regex(rng, depth - 1),
+        }
+    }
+
+    #[test]
+    fn hopcroft_agrees_with_moore_on_random_regexes() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(25);
+        for _ in 0..500 {
+            let regex = random_regex(&mut rng, 5);
+            let dfa = automaton(&regex);
+            let minimal = dfa.minimized();
+            assert_eq!(minimal.len(), moore_size(&dfa), "{}", regex);
+            // and the minimal one cannot be reduced further
+            assert_eq!(moore_size(&minimal), minimal.len(), "{}", regex);
+        }
+    }
+
+    #[test]
+    fn minimising_twice_changes_nothing() {
+        for regex in ["a(b|c)*", "(a|b)*abb", "(ab|ba)*"] {
+            let once = automaton(regex).minimized();
+            assert_eq!(once.minimized(), once, "{}", regex);
+        }
     }
 
     #[test]
