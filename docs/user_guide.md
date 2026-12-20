@@ -46,6 +46,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
 | `-x`, `--filter` | Print the lines of stdin that are in the language, instead of `ACCEPT`/`REJECT` (section 3) |
+| `-S`, `--search` | Let every regex match anywhere inside the string: `r` means "contains a match of `r`" (section 3) |
 | `-E`, `--extended` | Read every regex in the extended syntax: `.`, `[a-z]`, `[^ab]`, `+`, `?`, `{n,m}` (section 2) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
@@ -187,7 +188,8 @@ ACCEPT
 ```
 
 * **The whole string must match.** `a(b|c)*` rejects `xab` and `abd`, even
-  though they contain a match. There is no searching inside a string.
+  though they contain a match. To search inside the string instead, use
+  `-S` (below).
 * **Everything on the line counts**, including spaces at the start and end.
 * **The empty string can be tested:** press Enter on an empty line and the
   program answers for `""`.
@@ -241,6 +243,44 @@ abc
 * Lines are printed exactly as they were read, including a `\r\n` ending.
   There are no prompts, and empty lines never end the input, even in a
   terminal: the program reads until Ctrl-D.
+
+### Searching inside lines (`-S`)
+
+With `-S` (`--search`) a regex matches a string if **some part** of the
+string matches it, like `grep` without `-x`. Formally, the regex r is read
+as `.*r.*` (Σ*rΣ*), the language of strings that contain a match of r:
+
+```
+$ printf 'xxabyy\nab\nba\n' | kleene-re -S ab
+ACCEPT
+ACCEPT
+REJECT
+```
+
+Together with `--filter` this is a small `grep`:
+
+```
+$ printf 'the cat\ndog\ncatalog\n' | kleene-re -S cat -x
+the cat
+catalog
+```
+
+* **`-S` applies to every regex** on the command line, like `-E`: with
+  `--and` and `--minus` several conditions can be checked at once, and
+  `--not` inverts the search like `grep -v`. `kleene-re -S foo --minus bar
+  -x` prints the lines that contain `foo` but not `bar`.
+* **A whole-string condition can then not be added** with `--and`, since
+  it is searched too: `-S ab --and '(a|b)*'` is just "contains `ab`",
+  because every string contains a match of `(a|b)*` (the empty string).
+  For a mix, leave out `-S` and write `.*` yourself with `-E`:
+  `kleene-re -E '.*ab.*' --and '[ab]*'`.
+* **Every mode works on the searched language:** `-S ab -c 3` counts the
+  strings of length 3 that contain `ab` (256), `-S ab --equiv …` compares
+  "contains" languages, and `--graph dfa` draws the searching automaton.
+* A regex that accepts the empty string, such as `a*`, matches every
+  string with `-S`.
+* The program answers whether there is a match, not where. There are no
+  match positions.
 
 ## 4. Examples
 

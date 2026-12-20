@@ -36,9 +36,9 @@ Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. With `-E`
 the parser also accepts the shorthands `.`, `[a-z]`, `[^ab]`, `+`, `?` and
 `{n,m}`, which it writes out with the three operators as it reads them
-(section 6.5). There is no
-searching inside strings: a string is accepted only if the **whole** string
-matches.
+(section 6.5). A string is accepted only if the **whole** string matches;
+with `-S` every regex r is read as `.*r.*` instead, so it matches strings
+that contain a match (section 6.6).
 
 The design follows the classic interpreter / compiler pipeline:
 
@@ -881,6 +881,29 @@ would each get a column of the complete `Automaton` (section 9); instead,
 characters that no set of the regex tells apart share the "other" column.
 Without that, `(a|b)*a.{12}` took 4 s for `--stats`; with it, 0.13 s.
 
+### 6.6 Searching (`-S`)
+
+`-S` makes every regex on the command line (REGEX, REGEX2, `--and`,
+`--minus`) match anywhere inside a string. The parser does it: with
+`Parser::searching(true)`, `fragment()` wraps the finished tree as
+`Concat[ Star(Class(ALL)), node, Star(Class(ALL)) ]`, i.e. `.*r.*`, before
+the Thompson construction. Nothing after the parser knows about searching:
+
+* Matching still uses the lazy DFA, so searching a line costs one table
+  lookup per character once the cache is warm. On 2 million random lines,
+  `-S abba -x` and `/usr/bin/grep -E abba` print the same lines in about
+  the same time (0.36 s and 0.35 s); for `a(b|a)*bbb`, kleene-re took
+  0.36 s against grep's 0.57 s.
+* The language operations work on the searched language, which is just
+  another regular language: `--and`, `--minus` and `--not` combine
+  "contains" conditions, `--count`, `--examples`, `--equiv`, `--graph` and
+  `--to-regex` answer questions about it.
+* `.*` is a class of all characters, which tells no characters apart, so
+  the automaton's columns stay those of the regex itself (section 6.5).
+
+There are no match positions: the answer is only whether the string
+contains a match.
+
 ## 7. NFA construction (Thompson)
 
 `Parser::expr()` calls `node.to_fragment(&mut Counter)` on the root, which
@@ -1577,6 +1600,10 @@ strings (18,000 cases).
 
 ## 12. Known limitations
 
+* `-S` tells whether a string contains a match, not where: there are no
+  match positions. With `-S` every regex is searched, so a whole-string
+  condition cannot be combined with a search except by writing `.*`
+  by hand with `-E`.
 * The DFA cache has no size limit (section 11). In an interactive session
   it stays small, but a long-running program feeding many very different
   strings to one `Regex` would keep every state it ever reached.
@@ -1604,8 +1631,8 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (148 tests), and end-to-end tests in
-`tests/cli.rs` (66 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (150 tests), and end-to-end tests in
+`tests/cli.rs` (69 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -1621,9 +1648,9 @@ strings (18,000 cases).
 | `natural.rs` | Zero and small numbers, `add_scaled` with carries, 2²⁰⁰ and 128²⁰ (checked against exact integer arithmetic), zero limbs inside a number |
 | `language.rs` | Counting: simple languages (also 2¹⁰⁰), the Fibonacci numbers for "no `aa`", complements counting all 128 ASCII characters (128²⁰ − 1), whole finite and infinite languages, and agreement with brute force (every string over `a`, `b` up to length 6) on 200 random regexes. Display order (printable first); complement (listing, matching, double complement); intersection; difference, and that it equals a regex for the same language; empty languages (no strings, all equivalent); products of automata with different characters keep the "other" column; a difference that only an "other" character shows. Shortest strings in shortlex order; all strings of finite languages; the empty string; limit 0; a shortest string 30 characters long found directly; gaps between lengths; every listed string is accepted and the list is strictly increasing. Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column |
-| `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column. Searching: matches anywhere, ε matches everything, and no extra columns |
+| `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement. The description mentions `-S` |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters; `-S` matches anywhere in the line, with `--filter` prints the lines like `grep` (also with `--minus` and `--not`), and works with `--count`, `--equiv` and `--to-regex` |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -1654,9 +1681,12 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
   operators. The one exception is the class, a node of its own: writing
   `.` out as a union of 128 characters would be correct, but a 128-way
   union per dot is needlessly slow to build.
-* Matching is whole-string (language membership), not substring search,
-  because the program is an interpreter for a formal language, not a
-  `grep`.
+* Matching is whole-string (language membership) by default, because the
+  program is an interpreter for a formal language, not a `grep`. Searching
+  (`-S`) came later as a rewriting of the language (r → Σ*rΣ*), not as a
+  different matching algorithm, so it stays a question of membership and
+  every mode works with it. It applies to every regex, like `grep`, so that
+  `--minus` and `--not` mean "does not contain".
 * ASCII only, so every symbol is one byte (`u8`), which keeps tokens and
   transitions simple and makes the transition table keys small.
 

@@ -31,7 +31,8 @@ ACCEPT
 | Escape | `\*` | a literal `*` (also `\|`, `\(`, `\)`, `\\`) |
 
 The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
-means `(ab)|c`. A string is accepted only if the **whole** string matches.
+means `(ab)|c`. A string is accepted only if the **whole** string matches;
+with `-S` (search), if some part of it does.
 Regexes and test strings must be ASCII.
 
 With `-E` (extended syntax) the usual shorthands work too: `.`, `[a-z]`,
@@ -95,6 +96,7 @@ cargo run -- '(a|b)*' -c 100    # count the strings of length 100 (exactly)
 cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -r     # a regex for the result
 cargo run -- '(0|1)*0' -x < lines.txt                 # print the lines that match
 cargo run -- -E '[a-z]+[0-9]{2}' -n 3                 # extended syntax
+cargo run -- -S foo --minus bar -x < lines.txt        # lines with foo but not bar
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

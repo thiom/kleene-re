@@ -25,8 +25,10 @@ pub struct Graph {
 
 /// The ε-NFA from Thompson's construction (section 7 of architecture.md),
 /// with states renumbered 0.. in breadth-first order from the start
-pub fn nfa_graph(regex: &str, syntax: Syntax) -> Result<Graph, String> {
-    let fragment = Parser::new(Scanner::with_syntax(regex.to_string(), syntax)).fragment()?;
+pub fn nfa_graph(regex: &str, syntax: Syntax, search: bool) -> Result<Graph, String> {
+    let fragment = Parser::new(Scanner::with_syntax(regex.to_string(), syntax))
+        .searching(search)
+        .fragment()?;
     let edges = fragment.edges();
 
     // Renumber breadth-first from the start, following edges in order
@@ -234,7 +236,7 @@ mod tests {
     fn nfa_of_a_concatenation() {
         // a: 0 -a-> 1, then ε to b's start 2, 2 -b-> 3
         assert_eq!(
-            nfa_graph("ab", Syntax::Classic).unwrap(),
+            nfa_graph("ab", Syntax::Classic, false).unwrap(),
             Graph {
                 states: 4,
                 accepting: vec![false, false, false, true],
@@ -247,7 +249,7 @@ mod tests {
     fn nfa_of_a_star() {
         // new accepting start 0 -ε-> a's start 1, 1 -a-> 2, 2 -ε-> 1
         assert_eq!(
-            nfa_graph("a*", Syntax::Classic).unwrap(),
+            nfa_graph("a*", Syntax::Classic, false).unwrap(),
             Graph {
                 states: 3,
                 accepting: vec![true, false, true],
@@ -258,7 +260,7 @@ mod tests {
 
     #[test]
     fn nfa_of_a_syntax_error() {
-        assert!(nfa_graph("(a", Syntax::Classic)
+        assert!(nfa_graph("(a", Syntax::Classic, false)
             .unwrap_err()
             .contains("never closed"));
     }

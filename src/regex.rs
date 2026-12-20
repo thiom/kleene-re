@@ -21,16 +21,24 @@ impl Regex {
         Regex::with_syntax(regex, Syntax::Classic)
     }
 
+    #[cfg(test)]
     pub fn with_syntax(regex: &str, syntax: Syntax) -> Result<Regex, String> {
+        Regex::with_options(regex, syntax, false)
+    }
+
+    /// A regex in `syntax`; with `search`, it matches every string that
+    /// contains a match somewhere (`.*regex.*`)
+    pub fn with_options(regex: &str, syntax: Syntax, search: bool) -> Result<Regex, String> {
         if !regex.is_ascii() {
             return Err("Regex was not ascii".to_string());
         }
         let scanner = Scanner::with_syntax(regex.to_string(), syntax);
-        let mut parser = Parser::new(scanner);
+        let mut parser = Parser::new(scanner).searching(search);
         let nfa = parser.expr()?;
         // The regex parsed, so every Char token is a character of the
         // regex, and every class or dot stands for its characters
-        // (a set, so each distinct one splits the groups only once)
+        // (a set, so each distinct one splits the groups only once). The
+        // `.*` that searching adds tells no characters apart
         let sets: BTreeSet<CharSet> = Parser::new(Scanner::with_syntax(regex.to_string(), syntax))
             .tokens()
             .into_iter()
@@ -481,6 +489,28 @@ mod tests {
             shared_column(&[1 << b'a', ALL & !(1 << b'a')]),
             ALL & !(1 << b'a')
         );
+    }
+
+    #[test]
+    fn search_matches_anywhere() {
+        let search = |regex: &str, syntax| Regex::with_options(regex, syntax, true).unwrap();
+        let ab = search("ab", Syntax::Classic);
+        for s in ["ab", "xaby", "aab", "abab", "\x01ab\x7f"] {
+            assert!(ab.matches(s).unwrap(), "{:?}", s);
+        }
+        for s in ["", "a", "ba", "a b"] {
+            assert!(!ab.matches(s).unwrap(), "{:?}", s);
+        }
+        // a regex with ε matches every string
+        assert!(search("a*", Syntax::Classic).matches("xyz").unwrap());
+        assert!(search("[0-9]{3}", Syntax::Extended)
+            .matches("tel 555 01")
+            .unwrap());
+        assert!(!search("[0-9]{3}", Syntax::Extended)
+            .matches("tel 55 01")
+            .unwrap());
+        // the .* around the regex gives no character a column of its own
+        assert_eq!(search("ab", Syntax::Classic).alphabet().len(), 2);
     }
 
     #[test]

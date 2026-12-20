@@ -859,3 +859,57 @@ fn extended_tokens_and_errors() {
     assert_regex_error_with_args(&["-E", "+a"], "'+' has nothing to repeat");
     assert_regex_error_with_args(&["-E", "(a{1000}){1000}"], "over 10000 positions");
 }
+
+#[test]
+fn search_matches_anywhere_in_the_line() {
+    cli()
+        .args(["-S", "ab"])
+        .write_stdin("xxabyy\nab\nba\n\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nACCEPT\nREJECT\nREJECT\n");
+}
+
+#[test]
+fn search_with_filter_works_like_grep() {
+    cli()
+        .args(["-S", "cat", "-x"])
+        .write_stdin("the cat\ndog\ncatalog\n")
+        .assert()
+        .success()
+        .stdout("the cat\ncatalog\n");
+    // every regex is searched: contains foo but not bar
+    cli()
+        .args(["-S", "foo", "--minus", "bar", "-x"])
+        .write_stdin("foo bar\nfoo\nbar\nxfoox\n")
+        .assert()
+        .success()
+        .stdout("foo\nxfoox\n");
+    // --not: lines that do not contain b, like grep -v
+    cli()
+        .args(["-S", "b", "--not", "-x"])
+        .write_stdin("abc\nxyz\n")
+        .assert()
+        .success()
+        .stdout("xyz\n");
+}
+
+#[test]
+fn search_works_in_the_language_modes() {
+    // strings of length 3 that contain ab: ab? and ?ab, 128 each
+    cli()
+        .args(["-S", "ab", "-c", "3"])
+        .assert()
+        .success()
+        .stdout("256\n");
+    cli()
+        .args(["-S", "ab", "-E", "--equiv", ".*ab.*"])
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+    cli()
+        .args(["-S", "-E", "ab", "-r"])
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("b.*\n"));
+}

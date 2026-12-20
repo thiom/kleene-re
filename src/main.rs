@@ -59,6 +59,8 @@ pub struct Config {
     filter: bool,
     /// Read every regex in the extended syntax (-E)
     extended: bool,
+    /// Let every regex match anywhere inside a string (-S)
+    search: bool,
 }
 
 /// What --count counts
@@ -84,8 +86,13 @@ impl Config {
 
     /// The line shown above each prompt in a terminal
     fn description(&self) -> String {
+        let anywhere = if self.search {
+            " (anywhere in the string)"
+        } else {
+            ""
+        };
         if !self.combined() {
-            return format!("Regular expression is: {}", self.regex);
+            return format!("Regular expression is: {}{}", self.regex, anywhere);
         }
         let mut text = if self.not {
             format!("Language is: NOT '{}'", self.regex)
@@ -98,7 +105,12 @@ impl Config {
         for other in &self.minus {
             text += &format!(" MINUS '{}'", other);
         }
-        text
+        text + anywhere
+    }
+
+    /// Compiles one of the regexes with the -E and -S settings
+    fn compile(&self, text: &str) -> Result<Regex, String> {
+        Regex::with_options(text, self.syntax(), self.search)
     }
 }
 
@@ -303,6 +315,16 @@ fn get_args() -> MyResult<Config> {
                 ),
         )
         .arg(
+            Arg::with_name("search")
+                .short("S")
+                .long("search")
+                .takes_value(false)
+                .help(
+                    "Lets every regex match anywhere inside the string, not only the whole \
+                     string: r means .*r.* (like grep without -x)",
+                ),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -322,7 +344,7 @@ fn get_args() -> MyResult<Config> {
              [a-z]  one of a..z              a?      a or nothing\n    \
              [^ab]  any character but a, b   a{2,5}  2 to 5 a's (also {2} {2,} {,5})\n    \
              \\. \\[ \\] \\+ \\? \\{ \\}  the characters themselves\n\n\
-             The whole string must match. In a terminal, two empty lines in a row\n\
+             The whole string must match; with -S, any part of it. In a terminal, two empty lines in a row\n\
              or Ctrl-D end the program; piped input is read to the end.\n\n\
              LANGUAGE OPERATIONS:\n    \
              The language is REGEX (complemented first with --not), intersected\n    \
@@ -380,6 +402,7 @@ fn get_args() -> MyResult<Config> {
         to_regex: matches.is_present("to_regex"),
         filter: matches.is_present("filter"),
         extended: matches.is_present("extended"),
+        search: matches.is_present("search"),
     })
 }
 
@@ -408,10 +431,10 @@ fn run(config: Config) -> MyResult<i32> {
         return Ok(EXIT_OK);
     }
 
-    let regex = Regex::with_syntax(&config.regex, config.syntax())?;
+    let regex = config.compile(&config.regex)?;
     if let Some(other) = &config.equiv {
         let language = language_of(&config, &regex)?;
-        let other = Automaton::new(&compile(other, "REGEX2", config.syntax())?);
+        let other = Automaton::new(&compile(&config, other, "REGEX2")?);
         return compare(&language, &other, &mut out);
     }
     if let Some(limit) = config.examples {
@@ -475,7 +498,10 @@ fn run(config: Config) -> MyResult<i32> {
                         .into(),
                 )
             }
-            "nfa" => (graph::nfa_graph(&config.regex, config.syntax())?, "NFA"),
+            "nfa" => (
+                graph::nfa_graph(&config.regex, config.syntax(), config.search)?,
+                "NFA",
+            ),
             "dfa" => (graph::dfa_graph(&language_of(&config, &regex)?), "DFA"),
             _ => (
                 graph::dfa_graph(&language_of(&config, &regex)?.minimized()),
@@ -521,7 +547,7 @@ fn run(config: Config) -> MyResult<i32> {
 }
 
 /// Compiles a regex given to an option; errors name the option
-fn compile(text: &str, option: &str, syntax: Syntax) -> MyResult<Regex> {
+fn compile(config: &Config, text: &str, option: &str) -> MyResult<Regex> {
     if !text.is_ascii() {
         return Err(format!(
             "{}: Regular expression must contain valid ASCII characters only.",
@@ -529,7 +555,9 @@ fn compile(text: &str, option: &str, syntax: Syntax) -> MyResult<Regex> {
         )
         .into());
     }
-    Ok(Regex::with_syntax(text, syntax).map_err(|err| format!("{}: {}", option, err))?)
+    Ok(config
+        .compile(text)
+        .map_err(|err| format!("{}: {}", option, err))?)
 }
 
 /// The language the options describe, as a complete DFA: REGEX
@@ -540,11 +568,11 @@ fn language_of(config: &Config, regex: &Regex) -> MyResult<Automaton> {
         language = language.complement();
     }
     for other in &config.and {
-        let other = Automaton::new(&compile(other, "--and", config.syntax())?);
+        let other = Automaton::new(&compile(config, other, "--and")?);
         language = language.product(&other, Combine::And);
     }
     for other in &config.minus {
-        let other = Automaton::new(&compile(other, "--minus", config.syntax())?);
+        let other = Automaton::new(&compile(config, other, "--minus")?);
         language = language.product(&other, Combine::Minus);
     }
     Ok(language)
@@ -572,7 +600,7 @@ fn check_empty(language: &Automaton, out: &mut impl Write) -> MyResult<i32> {
 fn print_stats(config: &Config, dfa: &Automaton, out: &mut impl Write) -> MyResult<i32> {
     let minimal = dfa.minimized();
     if !config.combined() {
-        let nfa_states = graph::nfa_graph(&config.regex, config.syntax())?.states;
+        let nfa_states = graph::nfa_graph(&config.regex, config.syntax(), config.search)?.states;
         writeln!(out, "NFA:          {}", nfa_states)?;
     }
     writeln!(
@@ -838,7 +866,23 @@ mod tests {
             to_regex: false,
             filter: false,
             extended: false,
+            search: false,
         }
+    }
+
+    #[test]
+    fn description_mentions_search() {
+        let mut c = config("ab", &[], &[], false);
+        c.search = true;
+        assert_eq!(
+            c.description(),
+            "Regular expression is: ab (anywhere in the string)"
+        );
+        c.minus = vec!["c".to_string()];
+        assert_eq!(
+            c.description(),
+            "Language is: 'ab' MINUS 'c' (anywhere in the string)"
+        );
     }
 
     #[test]

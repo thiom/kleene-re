@@ -14,6 +14,8 @@ pub struct Parser {
     /// Positions of the parentheses that are open at the current token;
     /// its length is the nesting depth
     open_parens: Vec<usize>,
+    /// Match anywhere inside a string (-S): the regex r stands for Σ*rΣ*
+    search: bool,
 }
 
 /// Parses the regular expression by asking tokens from the scanner one by one
@@ -50,9 +52,17 @@ impl Parser {
             current_token: Token::new(TokenType::NoOp, 0x00),
             current_position: 1,
             open_parens: Vec::new(),
+            search: false,
         };
         parser.advance();
         parser
+    }
+
+    /// With `search`, the regex r is built as `.*r.*`: a string is in the
+    /// language if some part of it matches r
+    pub fn searching(mut self, search: bool) -> Self {
+        self.search = search;
+        self
     }
 
     /// Reads the rest of the regex and returns its tokens (for `-t`)
@@ -220,8 +230,12 @@ impl Parser {
     /// Like `expr`, but stops before the NFA is finished: the fragment still
     /// has its transition table in the open, which `--graph nfa` draws
     pub fn fragment(&mut self) -> Result<NFAFragment, String> {
-        let node = self.subexpr()?;
+        let mut node = self.subexpr()?;
         self.eat(TokenType::EOF)?;
+        if self.search {
+            let anything = || Node::star(Node::Class(ALL));
+            node = Node::concat(vec![anything(), node, anything()]);
+        }
 
         let mut counter = Counter::new();
         Ok(node.to_fragment(&mut counter))
