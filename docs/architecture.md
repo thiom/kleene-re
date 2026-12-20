@@ -241,14 +241,20 @@ classDiagram
 
     class Scanner {
         -regex: String
+        -text: String
+        -position: usize
+        -token_position: usize
         +new(regex: String) Scanner
         +get_next_token() Token
+        +token_position() usize
+        +text() str
     }
 
     class Parser {
         -scanner: Scanner
         -current_token: Token
-        -depth: usize
+        -current_position: usize
+        -open_parens: Vec~usize~
         +MAX_DEPTH: usize = 200
         +new(scanner: Scanner) Parser
         +expr() Result~NFA~
@@ -384,7 +390,7 @@ sequenceDiagram
     else normal run
         CLI->>Regex: Regex::new(regex)
         alt syntax error
-            Regex-->>CLI: Err("Parsing error. ...")
+            Regex-->>CLI: Err("Parsing error at position ...")
             CLI-->>User: stderr: error, exit 1
         else compiled
             Regex-->>CLI: Ok(regex)
@@ -557,8 +563,22 @@ parser recurse:
 * `<star>` accepts any number of `*` after a factor. Since `(x*)* = x*`, a run
   of stars becomes a single `Star` node, so `a***` builds the same NFA as `a*`.
   A `*` with nothing before it (`*a`, `(*)`, `a|*`) is still a syntax error.
-* `eat(expected)` consumes the current token or fails with the single error
-  message `Parsing error. Check the syntax of the regular expression.`
+* `eat(expected)` consumes the current token or fails with an error that
+  names the cause and the position (1-based, from `Scanner::token_position`),
+  followed by an excerpt of the regex with a `^` under that position (at
+  most about 60 characters, cut with `...`):
+
+  ```
+  Parsing error at position 3: '*' has nothing to repeat
+    a|*b
+      ^
+  ```
+
+  The parser can only get stuck at a token that ends a sequence, so there
+  are four causes: `'*' has nothing to repeat`, `')' has no matching '('`,
+  `'(' is never closed` (pointing at the innermost unclosed `(`, whose
+  positions the parser keeps in `open_parens`), and a `\` at the end with
+  nothing to escape.
   Unbalanced parentheses, a lone `*`, a stray `)` and trailing garbage all
   end up here.
 
@@ -804,7 +824,7 @@ states and transitions that are correct for every input.
 | --- | --- | --- |
 | No regex argument, unknown flag | clap | Usage message on stderr, exit code 1 |
 | Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only.` on stderr, exit code 1 |
-| Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error. Check the syntax of the regular expression.` on stderr, exit code 1 |
+| Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error at position N: <cause>` and a pointer into the regex (section 6.2) on stderr, exit code 1 |
 | More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` on stderr, exit code 1 |
 | Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 1 |
 | Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again` on stderr; the loop continues with the next string |
@@ -867,14 +887,14 @@ strings (18,000 cases).
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (67 tests), and end-to-end tests in
-`tests/cli.rs` (23 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (71 tests), and end-to-end tests in
+`tests/cli.rs` (24 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
 | --- | --- |
-| `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
-| `parser.rs` | Each grammar method returns the right `Node` variant: flat `Union`/`Concat`, `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; `tokens()` returns the token stream of `a(b\|c)*`, and nothing for an empty regex |
+| `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid`; token positions (escape at its backslash, EOF one past the end) |
+| `parser.rs` | Each grammar method returns the right `Node` variant: flat `Union`/`Concat`, `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; `tokens()` returns the token stream of `a(b\|c)*`, and nothing for an empty regex; every syntax error cause with its position; the exact message and pointer; long regexes are cut around the error |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |

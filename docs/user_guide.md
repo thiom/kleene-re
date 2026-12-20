@@ -192,11 +192,24 @@ Token(Star, *)
 
 | Message | Cause |
 | --- | --- |
-| `Parsing error. Check the syntax of the regular expression.` | Unbalanced parentheses, a `*` with nothing before it (`*a`, `(*)`), or a `\` at the end |
+| `Parsing error at position N: '(' is never closed` | A `(` without a matching `)`; N is the position of that `(` |
+| `Parsing error at position N: ')' has no matching '('` | A `)` without a `(` before it |
+| `Parsing error at position N: '*' has nothing to repeat` | A `*` at the start of the regex, of a group or of a union side: `*a`, `(*)`, `a\|*` |
+| `Parsing error at position N: '\' at the end of the regex has nothing to escape` | A single `\` at the very end |
 | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` | More than 200 nested parentheses |
 | `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
 | `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
+
+Positions count characters from 1. A parsing error also shows the regex
+with a `^` under the position (for a long regex, the part around it):
+
+```
+$ kleene-re 'a|*b'
+Parsing error at position 3: '*' has nothing to repeat
+  a|*b
+    ^
+```
 
 All messages are printed to stderr, so stdout only ever contains answers
 (and, in a terminal, the prompts). After an error in the regex, the program

@@ -7,8 +7,11 @@ use crate::tokens::{Token, TokenType};
 pub struct Parser {
     scanner: Scanner,
     current_token: Token,
-    /// How many parentheses are open at the current token
-    depth: usize,
+    /// Where `current_token` starts in the regex (1-based)
+    current_position: usize,
+    /// Positions of the parentheses that are open at the current token;
+    /// its length is the nesting depth
+    open_parens: Vec<usize>,
 }
 
 /// Parses the regular expression by asking tokens from the scanner one by one
@@ -36,7 +39,8 @@ impl Parser {
         let mut parser = Parser {
             scanner,
             current_token: Token::new(TokenType::NoOp, 0x00),
-            depth: 0,
+            current_position: 1,
+            open_parens: Vec::new(),
         };
         parser.advance();
         parser
@@ -56,14 +60,42 @@ impl Parser {
     /// Consumes a token and proceeds to the next one
     pub fn eat(&mut self, token: TokenType) -> Result<(), String> {
         if self.current_token.type_ != token {
-            return Err("Parsing error. Check the syntax of the regular expression.".to_string());
+            return Err(self.syntax_error());
         }
         self.advance();
         Ok(())
     }
 
     pub fn advance(&mut self) {
-        self.current_token = self.scanner.get_next_token()
+        self.current_token = self.scanner.get_next_token();
+        self.current_position = self.scanner.token_position();
+    }
+
+    /// Explains why the current token cannot be accepted.
+    ///
+    /// The grammar only ever gets stuck at a token that ends a sequence:
+    /// a `*` with nothing before it, a `)`, a trailing `\` (`Invalid`) or the
+    /// end of the regex while a `(` is still open.
+    fn syntax_error(&self) -> String {
+        let (position, cause) = match self.current_token.type_ {
+            TokenType::Star => (self.current_position, "'*' has nothing to repeat"),
+            TokenType::RightParen => (self.current_position, "')' has no matching '('"),
+            TokenType::Invalid => (
+                self.current_position,
+                "'\\' at the end of the regex has nothing to escape",
+            ),
+            TokenType::EOF => match self.open_parens.last() {
+                Some(&open) => (open, "'(' is never closed"),
+                None => (self.current_position, "unexpected end of the regex"),
+            },
+            _ => (self.current_position, "unexpected character"),
+        };
+        format!(
+            "Parsing error at position {}: {}\n{}",
+            position,
+            cause,
+            pointer(self.scanner.text(), position)
+        )
     }
 
     /// Corresponds to the production:
@@ -71,17 +103,17 @@ impl Parser {
     fn factor(&mut self) -> Result<Node, String> {
         match self.current_token.type_ {
             TokenType::LeftParen => {
-                if self.depth == Parser::MAX_DEPTH {
+                if self.open_parens.len() == Parser::MAX_DEPTH {
                     return Err(format!(
                         "Regular expression is nested too deeply (maximum {} levels of parentheses).",
                         Parser::MAX_DEPTH
                     ));
                 }
-                self.depth += 1;
+                self.open_parens.push(self.current_position);
                 self.eat(TokenType::LeftParen)?;
                 let node = self.subexpr()?;
                 self.eat(TokenType::RightParen)?;
-                self.depth -= 1;
+                self.open_parens.pop();
                 Ok(node)
             }
             _ => {
@@ -152,6 +184,25 @@ impl Parser {
         }
         Ok(Node::union(alternatives))
     }
+}
+
+/// Two lines showing `position` (1-based) in `text`: the text, and a `^`
+/// under the position. A long text is cut to about 60 characters around the
+/// position, with `...` where it was cut.
+fn pointer(text: &str, position: usize) -> String {
+    const CONTEXT: usize = 30;
+    let index = position - 1; // may be text.len(), one past the end
+    let start = index.saturating_sub(CONTEXT);
+    let end = (index + CONTEXT).min(text.len());
+    let prefix = if start > 0 { "..." } else { "" };
+    let suffix = if end < text.len() { "..." } else { "" };
+    format!(
+        "  {}{}{}\n  {}^",
+        prefix,
+        &text[start..end],
+        suffix,
+        " ".repeat(prefix.len() + index - start)
+    )
 }
 
 //grcov-excl-start
@@ -278,6 +329,61 @@ mod tests {
                 TokenType::Star,
             ]
         );
+    }
+
+    /// The first line of the error `expr()` gives for `regex`
+    fn error(regex: &str) -> String {
+        let mut parser = Parser::new(Scanner::new(regex.to_string()));
+        let message = parser.expr().err().expect("should be an error");
+        message.lines().next().unwrap().to_string()
+    }
+
+    #[test]
+    fn error_causes_and_positions() {
+        let cases = [
+            ("(a", "at position 1: '(' is never closed"),
+            ("((a)", "at position 1: '(' is never closed"),
+            ("(a|(b)", "at position 1: '(' is never closed"),
+            ("a(b(c)", "at position 2: '(' is never closed"),
+            ("*", "at position 1: '*' has nothing to repeat"),
+            ("a|*b", "at position 3: '*' has nothing to repeat"),
+            ("(*)", "at position 2: '*' has nothing to repeat"),
+            ("ab)c", "at position 3: ')' has no matching '('"),
+            ("(a))", "at position 4: ')' has no matching '('"),
+            (
+                "a\\",
+                "at position 2: '\\' at the end of the regex has nothing to escape",
+            ),
+            ("\\*\\", "at position 3: '\\' at the end"),
+        ];
+        for (regex, expected) in cases {
+            let message = error(regex);
+            assert!(message.starts_with("Parsing error "), "{}", message);
+            assert!(message.contains(expected), "{}: {}", regex, message);
+        }
+    }
+
+    #[test]
+    fn error_points_at_the_position() {
+        let mut parser = Parser::new(Scanner::new("a|*b".to_string()));
+        let message = parser.expr().err().unwrap();
+        assert_eq!(
+            message,
+            "Parsing error at position 3: '*' has nothing to repeat\n  a|*b\n    ^"
+        );
+    }
+
+    #[test]
+    fn pointer_cuts_long_text() {
+        let text = format!("{}){}", "x".repeat(100), "y".repeat(100));
+        let lines: Vec<String> = pointer(&text, 101).lines().map(String::from).collect();
+        assert!(lines[0].starts_with("  ...x") && lines[0].ends_with("y..."));
+        assert!(lines[0].len() < 70);
+        // the caret is under the ')'
+        let caret = lines[1].find('^').unwrap();
+        assert_eq!(&lines[0][caret..caret + 1], ")");
+        // at the very end (EOF) there is nothing to cut after
+        assert_eq!(pointer("(a", 3), "  (a\n    ^");
     }
 
     #[test]

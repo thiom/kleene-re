@@ -30,7 +30,12 @@ fn lone_backslash_is_a_parse_error() {
 
 #[test]
 fn syntax_error_goes_to_stderr_with_exit_code_1() {
-    assert_regex_error("(a", "Parsing error");
+    assert_regex_error("(a", "Parsing error at position 1: '(' is never closed");
+}
+
+#[test]
+fn syntax_error_shows_where_it_is() {
+    assert_regex_error("a|*b", "a|*b\n    ^");
 }
 
 #[test]
