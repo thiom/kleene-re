@@ -186,7 +186,7 @@ Token(Star, *)
 | `Parsing error. Check the syntax of the regular expression.` | Unbalanced parentheses, a `*` with nothing before it (`*a`, `(*)`), or a `\` at the end |
 | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` | More than 200 nested parentheses |
 | `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
-| `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character; the program goes on to the next string |
+| `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
 
 All messages are printed to stderr, so stdout only ever contains answers

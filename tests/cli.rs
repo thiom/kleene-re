@@ -161,6 +161,26 @@ fn two_empty_lines_still_end_the_program() {
 }
 
 #[test]
+fn invalid_utf8_input_is_rejected_and_the_loop_continues() {
+    // 0xE4 is 'ä' in Latin-1 and not valid UTF-8 on its own
+    let output = cli()
+        .arg("a")
+        .write_stdin(b"a\n\xe4\na\n".to_vec())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let answers: Vec<&str> = stdout
+        .lines()
+        .filter(|line| *line == "ACCEPT" || *line == "REJECT")
+        .collect();
+    assert_eq!(answers, ["ACCEPT", "ACCEPT"]);
+    assert!(stderr.contains("must contain valid ASCII characters only"));
+    assert!(!stderr.contains("panicked"));
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

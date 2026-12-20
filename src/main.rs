@@ -12,7 +12,7 @@ use crate::regex::Regex;
 use crate::scanner::Scanner;
 use clap::{crate_version, App, Arg};
 use std::error::Error;
-use std::io::{stdin, stdout, Write};
+use std::io::{stdin, stdout, BufRead, Write};
 
 type MyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -75,21 +75,23 @@ fn main() {
                     println!("Regex read successfully");
                     let mut empty_strings = 0;
                     loop {
-                        let mut input = String::new();
                         println!(
                             "\nGive a string (two consecutive empty strings will exit the program)"
                         );
                         println!("Regular expression is: {}", &config.regex);
                         let _ = stdout().flush();
-                        let bytes_read = stdin()
-                            .read_line(&mut input)
-                            .expect("Did not enter a correct string");
+                        // Read raw bytes: read_line() fails on invalid UTF-8.
+                        // Invalid bytes become U+FFFD, which is not ASCII, so
+                        // the line gets the usual non-ASCII warning below
+                        let mut line = Vec::new();
+                        let bytes_read = stdin().lock().read_until(b'\n', &mut line)?;
                         // End of input (Ctrl-D, or the end of piped input):
                         // there is no string to test. An empty line is
                         // still read as "\n", so it is tested as ""
                         if bytes_read == 0 {
                             break;
                         }
+                        let mut input = String::from_utf8_lossy(&line).into_owned();
                         if let Some('\n') = input.chars().next_back() {
                             input.pop();
                         }
