@@ -34,8 +34,9 @@ The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
 means `(ab)|c`. A string is accepted only if the **whole** string matches.
 Regexes and test strings must be ASCII.
 
-It can also compare two regexes as languages, and show the shortest string
-that tells them apart:
+It can also list the shortest strings of a regex's language
+(`--examples N`), and compare two regexes as languages, showing the shortest
+string that tells them apart:
 
 ```
 $ kleene-re 'ab|c' --equiv 'a(b|c)'
@@ -77,6 +78,7 @@ You need [Rust and Cargo](https://www.rust-lang.org/tools/install).
 ```sh
 cargo run -- 'a(b|c)*'          # compile and run
 cargo run -- 'a*' --equiv 'a**'  # compare two regexes
+cargo run -- '(0|1)*1' -n 5     # list the 5 shortest strings
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

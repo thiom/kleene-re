@@ -325,6 +325,57 @@ fn equiv_and_print_tokens_cannot_be_combined() {
 }
 
 #[test]
+fn examples_lists_the_shortest_strings_quoted() {
+    cli()
+        .args(["a(b|c)*", "--examples", "4"])
+        .write_stdin("this is not read\n")
+        .assert()
+        .success()
+        .stdout("\"a\"\n\"ab\"\n\"ac\"\n\"abb\"\n");
+    // the empty string shows as ""
+    cli()
+        .args(["a*", "-n", "2"])
+        .assert()
+        .success()
+        .stdout("\"\"\n\"a\"\n");
+}
+
+#[test]
+fn examples_of_a_finite_language_stop_at_its_last_string() {
+    cli()
+        .args(["colo(u|)r", "-n", "10"])
+        .assert()
+        .success()
+        .stdout("\"color\"\n\"colour\"\n");
+}
+
+#[test]
+fn examples_needs_a_number() {
+    for bad in ["x", "-1", "1.5"] {
+        cli()
+            .args(["a", "-n", bad])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::is_empty().not());
+    }
+    cli().args(["a", "-n", "0"]).assert().success().stdout("");
+}
+
+#[test]
+fn examples_cannot_be_combined_with_other_modes() {
+    for other in [vec!["-t"], vec!["--equiv", "a"]] {
+        cli()
+            .arg("a")
+            .args(["-n", "3"])
+            .args(other)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

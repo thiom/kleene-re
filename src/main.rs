@@ -1,4 +1,5 @@
 mod ast;
+mod automaton;
 mod dfa;
 mod language;
 mod nfa;
@@ -29,6 +30,8 @@ pub struct Config {
     print_tokens: bool,
     /// The regex to compare REGEX with (--equiv)
     equiv: Option<String>,
+    /// How many strings of the language to list (--examples)
+    examples: Option<usize>,
 }
 
 fn main() {
@@ -80,6 +83,15 @@ fn get_args() -> MyResult<Config> {
                      prints the shortest string that only one of them accepts",
                 ),
         )
+        .arg(
+            Arg::with_name("examples")
+                .short("n")
+                .long("examples")
+                .value_name("N")
+                .takes_value(true)
+                .conflicts_with_all(&["print_tokens", "equiv"])
+                .help("Lists the N shortest strings that REGEX accepts"),
+        )
         .after_help(
             "SYNTAX:\n    \
              ab     concatenation      a|b    union\n    \
@@ -112,6 +124,13 @@ fn get_args() -> MyResult<Config> {
         equiv: matches
             .value_of_lossy("equiv")
             .map(|regex| regex.to_string()),
+        examples: match matches.value_of("examples") {
+            None => None,
+            Some(n) => Some(
+                n.parse()
+                    .map_err(|_| format!("--examples needs a number of strings, not '{}'", n))?,
+            ),
+        },
     })
 }
 
@@ -139,6 +158,9 @@ fn run(config: Config) -> MyResult<i32> {
     if let Some(other) = &config.equiv {
         return compare(&regex, other, &mut out);
     }
+    if let Some(limit) = config.examples {
+        return list_examples(&regex, limit, &mut out);
+    }
     let interactive = stdin().is_terminal();
     if interactive {
         writeln!(out, "Regex read successfully")?;
@@ -151,6 +173,21 @@ fn run(config: Config) -> MyResult<i32> {
         interactive,
     )?;
     Ok(EXIT_OK)
+}
+
+/// --examples: prints the `limit` shortest strings of the language, one per
+/// line and quoted, so the empty string shows as "". Exit status 0, or 1 if
+/// the language has no strings at all
+fn list_examples(regex: &Regex, limit: usize, out: &mut impl Write) -> MyResult<i32> {
+    let strings = language::shortest_strings(regex, limit);
+    for string in &strings {
+        writeln!(out, "{:?}", string)?;
+    }
+    if strings.is_empty() && limit > 0 {
+        Ok(EXIT_NO)
+    } else {
+        Ok(EXIT_OK)
+    }
 }
 
 /// --equiv: compares the languages of `regex` and `other`. Prints EQUIVALENT

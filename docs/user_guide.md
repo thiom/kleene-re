@@ -35,6 +35,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | --- | --- |
 | `-t`, `--print_tokens` | Print the regex's tokens and exit (section 5) |
 | `-e`, `--equiv REGEX2` | Compare the languages of REGEX and REGEX2 and exit (section 6) |
+| `-n`, `--examples N` | List the N shortest strings that REGEX accepts and exit (section 7) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -216,7 +217,31 @@ The check is exact. It can be slow for regexes whose automata are very
 large, such as "the 16th character from the end is `a`"
 (`(a|b)*a(a|b)(a|b)…`), which takes a couple of seconds.
 
-## 7. Error messages
+## 7. Listing strings of the language
+
+`--examples N` shows the N shortest strings that the regex accepts, which is
+a quick way to see whether a regex means what you think:
+
+```
+$ kleene-re '(0|1)*1' --examples 5
+"1"
+"01"
+"11"
+"001"
+"011"
+```
+
+The strings come shortest first, and in ASCII order among strings of the
+same length. Each is quoted, so the empty string shows as `""` and spaces
+are visible. If the language has fewer than N strings, all of them are
+listed: `kleene-re 'colo(u|)r' -n 10` prints just `"color"` and `"colour"`.
+
+Long strings are no problem: `(a|b)*` followed by 30 `a`s lists its first
+string, 30 characters long, immediately. As with `--equiv`, regexes with
+very large automata, such as "the 16th character from the end is `a`", take
+a moment (about a second).
+
+## 8. Error messages
 
 | Message | Cause |
 | --- | --- |
@@ -229,6 +254,7 @@ large, such as "the 16th character from the end is `a`"
 | `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
 | `REGEX2: …` | Any of the regex errors above, in the regex given to `--equiv` |
+| `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |
 
 Positions count characters from 1. A parsing error also shows the regex
 with a `^` under the position (for a long regex, the part around it):
