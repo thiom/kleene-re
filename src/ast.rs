@@ -71,47 +71,25 @@ impl Node {
                 fragment
             }
 
+            // The operands are built first and the new start state is
+            // numbered after them
             Node::Union { left, right } => {
                 let lhs = left.to_fragment(counter);
                 let rhs = right.to_fragment(counter);
-                let mut fragment = lhs.union_operator(&rhs);
-
                 let start = counter.new_state();
-                fragment.create_transition(start, None, lhs.start_state);
-                fragment.create_transition(start, None, rhs.start_state);
-
-                fragment.start_state = start;
-                fragment.accept_states = &lhs.accept_states | &rhs.accept_states;
-                fragment
+                lhs.union(rhs, start)
             }
 
             Node::Concat { left, right } => {
                 let lhs = left.to_fragment(counter);
                 let rhs = right.to_fragment(counter);
-                let mut fragment = lhs.union_operator(&rhs);
-
-                for state in lhs.accept_states {
-                    fragment.create_transition(state, None, rhs.start_state);
-                }
-
-                fragment.start_state = lhs.start_state;
-                fragment.accept_states = rhs.accept_states;
-                fragment
+                lhs.concat(rhs)
             }
 
             Node::Star { operand } => {
-                let lhs = operand.to_fragment(counter);
-                let mut fragment = lhs.create_skeleton();
+                let fragment = operand.to_fragment(counter);
                 let start = counter.new_state();
-                fragment.start_state = start;
-
-                for state in lhs.accept_states.iter() {
-                    fragment.create_transition(*state, None, lhs.start_state);
-                }
-
-                fragment.create_transition(start, None, lhs.start_state);
-                fragment.accept_states = &lhs.accept_states | &vec![start].into_iter().collect();
-                fragment
+                fragment.star(start)
             }
         }
     }

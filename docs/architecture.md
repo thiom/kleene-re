@@ -279,8 +279,11 @@ classDiagram
         +accept_states: HashSet~i32~
         -transitions: HashMap
         +create_transition(from, character, to)
-        +create_skeleton() NFAFragment
-        +union_operator(other) NFAFragment
+        +union(other, start) NFAFragment
+        +concat(other) NFAFragment
+        +star(start) NFAFragment
+        -absorb(other) HashSet~i32~
+        -connect_accepts_to(target)
         +to_nfa() NFA
     }
 
@@ -428,7 +431,7 @@ sequenceDiagram
     Parser->>Parser: eat(EOF)
     Parser->>AST: to_fragment(&mut Counter)
     loop post-order over the tree
-        AST->>Frag: new / create_transition / union_operator
+        AST->>Frag: new / union / concat / star (consume operands)
     end
     AST-->>Parser: NFAFragment
     Parser->>Frag: to_nfa()
@@ -600,9 +603,14 @@ start state, a **set** of accept states and the transition table built so far.
 States are plain `i32` labels handed out by `Counter::new_state()`, starting
 from 2 (the counter starts at 1 and increments before returning).
 
-Combining two fragments uses `union_operator`, which merges the two
-transition tables (`create_skeleton` clones one table, `entry().or_insert`
-adds the other). State labels are globally unique, so the keys never collide.
+The three operators are methods on `NFAFragment` (`union`, `concat`,
+`star`) that **consume** their operands. Nothing is cloned: combining two
+fragments moves the smaller transition table into the larger one
+(`absorb`), and the new ε-edges are added in place (`connect_accepts_to`).
+Because a transition only ever moves into a table at least twice the size
+of its own, each transition is moved at most O(log m) times. Accept-state
+sets are merged the same way. State labels are globally unique, so table
+keys never collide.
 
 | Node | New states | Transitions added | Start | Accept states |
 | --- | --- | --- | --- | --- |
@@ -781,7 +789,7 @@ Let *m* be the length of the regex and *n* the length of an input string.
 | Phase | Cost | Note |
 | --- | --- | --- |
 | Scanning, parsing | O(m) | One pass, one token of look-ahead; recursion depth grows with nesting and with the length of concatenations |
-| NFA construction | O(m) states, O(m²) time worst case | At most 2 states per character and 1 per `\|`/`*`; but `union_operator`/`create_skeleton` clone the whole transition table at every inner node |
+| NFA construction | O(m) states, O(m log m) time | At most 2 states per character and 1 per `\|`/`*`; combining fragments moves the smaller table into the larger one (section 7) |
 | DFA construction | O(m) | Only the start closure |
 | Matching one string | O(n) once the cache is warm; O(n · m log m) worst case | A cached step is one hash lookup. A cache miss looks up each NFA state in the set (at most m), takes the ε-closure in O(m) and builds the O(m log m) `BTreeSet` key. Each `(state, byte)` pair misses only once for the lifetime of the `Regex`, so there are at most n misses per string |
 
@@ -795,18 +803,39 @@ took `(a|…|z)*(a|…|z)*` from 2.81 s to 0.21 s and the integer regex of the
 user guide from 0.46 s to under 0.01 s (the second input fails on its first
 character, so the dead-state check stops matching there).
 
+Compilation, measured the same way (median of 5 runs, process start-up of
+about 3 ms included). The old construction cloned the whole transition table
+at every inner node, so its time quadrupled whenever the regex doubled:
+
+| Regex | Length | Cloning tables | Moving tables |
+| --- | --- | --- | --- |
+| `abab…ab` | 1,000 | 102 ms | 3.3 ms |
+| `abab…ab` | 2,000 | 394 ms | 3.8 ms |
+| `abab…ab` | 4,000 | 1,599 ms | 5.8 ms |
+| `abab…ab` | 8,000 | 6,840 ms | 8.5 ms |
+| `(a\|b\|…)` | 8,000 | 7,236 ms | 10.7 ms |
+| `(a\|…\|j)*` × 400 | 8,800 | 279 ms | 8.9 ms |
+
+Both versions gave identical answers for 300 random regexes × 60 random
+strings (18,000 cases).
+
 ## 11. Known limitations
 
 * The DFA cache has no size limit (section 10). In an interactive session
   it stays small, but a long-running program feeding many very different
   strings to one `Regex` would keep every state it ever reached.
+* **Deep regexes overflow the stack.** Parsing, the AST and
+  `to_fragment` are all recursive, and a concatenation nests one level per
+  character. A release build on the 8 MB main thread handles a 16,000-character
+  concatenation but aborts at 32,000; test threads (2 MB) and debug builds
+  give up sooner.
 * `rand` is listed under `[dependencies]` although only the tests use it
   (cargo warns about it).
 
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (50 tests), and end-to-end tests in
+`#[cfg(test)] mod tests` blocks (55 tests), and end-to-end tests in
 `tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
@@ -815,8 +844,9 @@ character, so the dead-state check stops matching there).
 | `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
 | `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; token printing |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
+| `nfa_fragment.rs` | `union`, `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the

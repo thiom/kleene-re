@@ -154,6 +154,30 @@ mod tests {
     }
 
     #[test]
+    fn large_regexes() {
+        // Sizes stay well below the recursion limit of a 2 MB test thread;
+        // larger regexes are covered by the release-build benchmark
+        // long concatenation
+        let word = "ab".repeat(200);
+        check(&word, &[&word], &[&word[1..], "ab", ""]);
+        // wide union: (a|b|...|z|a|b|...)
+        let letters: Vec<String> = "abcdefghijklmnopqrstuvwxyz"
+            .repeat(20)
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        let union = format!("({})", letters.join("|"));
+        check(&union, &["a", "z"], &["", "ab", "A"]);
+        // many starred groups
+        let groups = "(a|b|c)*d".repeat(100);
+        check(
+            &groups,
+            &[&"d".repeat(100), &"abcd".repeat(100)],
+            &[&"d".repeat(99), "e"],
+        );
+    }
+
+    #[test]
     fn fails3() {
         let regex = "asd";
         let dfa = Regex::new(regex.to_string()).unwrap();
