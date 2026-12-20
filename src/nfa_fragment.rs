@@ -105,6 +105,19 @@ impl NFAFragment {
         }
     }
 
+    /// Every transition as (from, symbol, to), sorted; symbol `None` is ε
+    pub fn edges(&self) -> Vec<(i32, Option<u8>, i32)> {
+        let mut edges: Vec<(i32, Option<u8>, i32)> = self
+            .transitions
+            .iter()
+            .flat_map(|(&(from, symbol), targets)| {
+                targets.iter().map(move |&to| (from, symbol, to))
+            })
+            .collect();
+        edges.sort();
+        edges
+    }
+
     /// Converts the fragment into NFA
     pub fn to_nfa(self) -> NFA {
         let accepts_copy = self.accept_states.clone();

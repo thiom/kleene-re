@@ -1,0 +1,308 @@
+//! Drawing the automata of a regex (`--graph`): Graphviz DOT or Mermaid
+
+use crate::automaton::Automaton;
+use crate::parser::Parser;
+use crate::regex::Regex;
+use crate::scanner::Scanner;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+/// An automaton ready to draw: states 0..states, 0 is the start
+#[derive(Debug, PartialEq)]
+pub struct Graph {
+    pub states: usize,
+    pub accepting: Vec<bool>,
+    /// (from, to, label), one edge per pair of states, sorted
+    pub edges: Vec<(usize, usize, String)>,
+}
+
+/// The ε-NFA from Thompson's construction (section 7 of architecture.md),
+/// with states renumbered 0.. in breadth-first order from the start
+pub fn nfa_graph(regex: &str) -> Result<Graph, String> {
+    let fragment = Parser::new(Scanner::new(regex.to_string())).fragment()?;
+    let edges = fragment.edges();
+
+    // Renumber breadth-first from the start, following edges in order
+    let mut outgoing: BTreeMap<i32, Vec<(Option<u8>, i32)>> = BTreeMap::new();
+    for &(from, symbol, to) in &edges {
+        outgoing.entry(from).or_default().push((symbol, to));
+    }
+    let mut number: HashMap<i32, usize> = HashMap::from([(fragment.start_state, 0)]);
+    let mut queue = VecDeque::from([fragment.start_state]);
+    while let Some(state) = queue.pop_front() {
+        for &(_, to) in outgoing.get(&state).into_iter().flatten() {
+            if !number.contains_key(&to) {
+                number.insert(to, number.len());
+                queue.push_back(to);
+            }
+        }
+    }
+    let mut accepting = vec![false; number.len()];
+    for state in &fragment.accept_states {
+        accepting[number[state]] = true;
+    }
+    let edges = edges
+        .into_iter()
+        .map(|(from, symbol, to)| (number[&from], symbol, number[&to]))
+        .collect();
+    Ok(Graph {
+        states: number.len(),
+        accepting,
+        edges: grouped(edges),
+    })
+}
+
+/// The DFA from the subset construction, complete except for the dead state
+/// (and any other state that can no longer accept): a missing transition
+/// means the string is rejected
+pub fn dfa_graph(regex: &Regex) -> Graph {
+    let automaton = Automaton::new(regex);
+    let live = automaton.live();
+    // Keep the live states (and always the start), numbered in order
+    let mut number = vec![None; automaton.len()];
+    let mut count = 0;
+    for state in 0..automaton.len() {
+        if live[state] || state == Automaton::START {
+            number[state] = Some(count);
+            count += 1;
+        }
+    }
+    let mut accepting = vec![false; count];
+    let mut edges = Vec::new();
+    for (state, row) in automaton.transitions.iter().enumerate() {
+        let Some(from) = number[state] else { continue };
+        accepting[from] = automaton.accepting[state];
+        for (i, &target) in row.iter().enumerate() {
+            if let Some(to) = number[target] {
+                edges.push((from, Some(automaton.symbols[i]), to));
+            }
+        }
+    }
+    Graph {
+        states: count,
+        accepting,
+        edges: grouped(edges),
+    }
+}
+
+/// One edge per pair of states, labelled with all of its symbols
+fn grouped(edges: Vec<(usize, Option<u8>, usize)>) -> Vec<(usize, usize, String)> {
+    let mut symbols: BTreeMap<(usize, usize), Vec<Option<u8>>> = BTreeMap::new();
+    for (from, symbol, to) in edges {
+        symbols.entry((from, to)).or_default().push(symbol);
+    }
+    symbols
+        .into_iter()
+        .map(|((from, to), symbols)| (from, to, label(symbols)))
+        .collect()
+}
+
+/// "ε" for ε-transitions, then the characters in ASCII order separated by
+/// spaces; runs of three or more consecutive characters become "a-z"
+fn label(mut symbols: Vec<Option<u8>>) -> String {
+    symbols.sort();
+    symbols.dedup();
+    let mut parts = Vec::new();
+    if symbols.first() == Some(&None) {
+        parts.push("ε".to_string());
+    }
+    let bytes: Vec<u8> = symbols.into_iter().flatten().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut end = i;
+        while end + 1 < bytes.len() && bytes[end + 1] == bytes[end] + 1 {
+            end += 1;
+        }
+        if end - i >= 2 {
+            parts.push(format!("{}-{}", shown(bytes[i]), shown(bytes[end])));
+            i = end + 1;
+        } else {
+            parts.push(shown(bytes[i]));
+            i += 1;
+        }
+    }
+    parts.join(" ")
+}
+
+/// A character as it is shown in a label: a space as ␣, control characters
+/// as escapes, everything else as it is
+fn shown(byte: u8) -> String {
+    match byte {
+        b' ' => "␣".to_string(),
+        b'\t' => "\\t".to_string(),
+        b'\n' => "\\n".to_string(),
+        b'\r' => "\\r".to_string(),
+        0x21..=0x7e => (byte as char).to_string(),
+        _ => format!("\\x{:02x}", byte),
+    }
+}
+
+/// Graphviz DOT: render with e.g. `dot -Tsvg > automaton.svg`
+pub fn to_dot(graph: &Graph, name: &str) -> String {
+    let mut out = format!(
+        "digraph {} {{\n    rankdir=LR;\n    node [shape=circle];\n    start [shape=point];\n    start -> 0;\n",
+        name
+    );
+    for (state, &accepting) in graph.accepting.iter().enumerate() {
+        if accepting {
+            out += &format!("    {} [shape=doublecircle];\n", state);
+        }
+    }
+    for (from, to, label) in &graph.edges {
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        out += &format!("    {} -> {} [label=\"{}\"];\n", from, to, escaped);
+    }
+    out + "}\n"
+}
+
+/// Mermaid flowchart: paste into a ```mermaid block, e.g. in Markdown on GitHub
+pub fn to_mermaid(graph: &Graph) -> String {
+    // Nodes first, then edges, so every shape is set before it is used
+    let mut out = String::from("flowchart LR\n    start[\" \"]\n");
+    for (state, &accepting) in graph.accepting.iter().enumerate() {
+        if accepting {
+            out += &format!("    s{}((({})))\n", state, state);
+        } else {
+            out += &format!("    s{}(({}))\n", state, state);
+        }
+    }
+    out += "    start --> s0\n";
+    for (from, to, label) in &graph.edges {
+        // Mermaid reads entity codes like #quot; inside labels
+        let escaped = label
+            .replace('#', "#35;")
+            .replace('"', "#quot;")
+            .replace('<', "#lt;")
+            .replace('>', "#gt;");
+        out += &format!("    s{} -->|\"{}\"| s{}\n", from, escaped, to);
+    }
+    out + "    classDef hidden fill:none,stroke:none\n    class start hidden\n"
+}
+
+//grcov-excl-start
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edge(from: usize, to: usize, label: &str) -> (usize, usize, String) {
+        (from, to, label.to_string())
+    }
+
+    #[test]
+    fn nfa_of_a_concatenation() {
+        // a: 0 -a-> 1, then ε to b's start 2, 2 -b-> 3
+        assert_eq!(
+            nfa_graph("ab").unwrap(),
+            Graph {
+                states: 4,
+                accepting: vec![false, false, false, true],
+                edges: vec![edge(0, 1, "a"), edge(1, 2, "ε"), edge(2, 3, "b")],
+            }
+        );
+    }
+
+    #[test]
+    fn nfa_of_a_star() {
+        // new accepting start 0 -ε-> a's start 1, 1 -a-> 2, 2 -ε-> 1
+        assert_eq!(
+            nfa_graph("a*").unwrap(),
+            Graph {
+                states: 3,
+                accepting: vec![true, false, true],
+                edges: vec![edge(0, 1, "ε"), edge(1, 2, "a"), edge(2, 1, "ε")],
+            }
+        );
+    }
+
+    #[test]
+    fn nfa_of_a_syntax_error() {
+        assert!(nfa_graph("(a").unwrap_err().contains("never closed"));
+    }
+
+    #[test]
+    fn dfa_leaves_out_the_dead_state() {
+        // a(b|c)*: start -a-> accepting state, which loops on b and c
+        // (the subset construction may split it into a few states)
+        let graph = dfa_graph(&Regex::new("a(b|c)*").unwrap());
+        assert!(!graph.accepting[0]);
+        assert!(graph.accepting[1..].iter().all(|&a| a));
+        assert_eq!(graph.edges[0], edge(0, 1, "a"));
+        // nothing goes back to the start
+        assert!(graph.edges.iter().all(|(_, to, _)| *to != 0));
+    }
+
+    #[test]
+    fn dfa_is_not_minimised() {
+        // (a|b)* gets separate states for "start", "after a" and "after b",
+        // which all behave the same; minimisation would merge them
+        assert_eq!(
+            dfa_graph(&Regex::new("(a|b)*").unwrap()),
+            Graph {
+                states: 3,
+                accepting: vec![true, true, true],
+                edges: vec![
+                    edge(0, 1, "a"),
+                    edge(0, 2, "b"),
+                    edge(1, 1, "a"),
+                    edge(1, 2, "b"),
+                    edge(2, 1, "a"),
+                    edge(2, 2, "b"),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn dfa_of_a_single_character() {
+        assert_eq!(
+            dfa_graph(&Regex::new("x").unwrap()),
+            Graph {
+                states: 2,
+                accepting: vec![false, true],
+                edges: vec![edge(0, 1, "x")],
+            }
+        );
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(label(vec![Some(b'b'), Some(b'a')]), "a b");
+        assert_eq!(label(vec![None, Some(b'x')]), "ε x");
+        // runs of three or more become ranges
+        let letters: Vec<Option<u8>> = (b'a'..=b'z').map(Some).collect();
+        assert_eq!(label(letters), "a-z");
+        let mixed = [b'0', b'1', b'2', b'5', b'a', b'b'].map(Some).to_vec();
+        assert_eq!(label(mixed), "0-2 5 a b");
+        // special characters
+        assert_eq!(label(vec![Some(b' '), Some(b'\t')]), "\\t ␣");
+        assert_eq!(label(vec![Some(0x01)]), "\\x01");
+    }
+
+    #[test]
+    fn dot_output() {
+        let graph = Graph {
+            states: 2,
+            accepting: vec![false, true],
+            edges: vec![edge(0, 1, "a \" \\"), edge(1, 1, "b")],
+        };
+        assert_eq!(
+            to_dot(&graph, "DFA"),
+            "digraph DFA {\n    rankdir=LR;\n    node [shape=circle];\n    start [shape=point];\n    start -> 0;\n    1 [shape=doublecircle];\n    0 -> 1 [label=\"a \\\" \\\\\"];\n    1 -> 1 [label=\"b\"];\n}\n"
+        );
+    }
+
+    #[test]
+    fn mermaid_output() {
+        let graph = Graph {
+            states: 2,
+            accepting: vec![false, true],
+            edges: vec![edge(0, 1, "\" # < >"), edge(1, 1, "b")],
+        };
+        assert_eq!(
+            to_mermaid(&graph),
+            "flowchart LR\n    start[\" \"]\n    s0((0))\n    s1(((1)))\n    start --> s0\n    s0 -->|\"#quot; #35; #lt; #gt;\"| s1\n    s1 -->|\"b\"| s1\n    classDef hidden fill:none,stroke:none\n    class start hidden\n"
+        );
+    }
+}
+
+//grcov-excl-stop

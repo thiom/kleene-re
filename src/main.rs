@@ -1,6 +1,7 @@
 mod ast;
 mod automaton;
 mod dfa;
+mod graph;
 mod language;
 mod nfa;
 mod nfa_fragment;
@@ -32,6 +33,10 @@ pub struct Config {
     equiv: Option<String>,
     /// How many strings of the language to list (--examples)
     examples: Option<usize>,
+    /// Which automaton to draw (--graph): "nfa" or "dfa"
+    graph: Option<String>,
+    /// How to draw it (--format): "dot" or "mermaid"
+    format: String,
 }
 
 fn main() {
@@ -92,6 +97,26 @@ fn get_args() -> MyResult<Config> {
                 .conflicts_with_all(&["print_tokens", "equiv"])
                 .help("Lists the N shortest strings that REGEX accepts"),
         )
+        .arg(
+            Arg::with_name("graph")
+                .short("g")
+                .long("graph")
+                .value_name("AUTOMATON")
+                .takes_value(true)
+                .possible_values(&["nfa", "dfa"])
+                .conflicts_with_all(&["print_tokens", "equiv", "examples"])
+                .help("Prints REGEX's automaton as a graph (see --format)"),
+        )
+        .arg(
+            Arg::with_name("format")
+                .short("f")
+                .long("format")
+                .value_name("FORMAT")
+                .takes_value(true)
+                .possible_values(&["dot", "mermaid"])
+                .requires("graph")
+                .help("Graph format for --graph: Graphviz (default) or Mermaid"),
+        )
         .after_help(
             "SYNTAX:\n    \
              ab     concatenation      a|b    union\n    \
@@ -131,6 +156,8 @@ fn get_args() -> MyResult<Config> {
                     .map_err(|_| format!("--examples needs a number of strings, not '{}'", n))?,
             ),
         },
+        graph: matches.value_of("graph").map(String::from),
+        format: matches.value_of("format").unwrap_or("dot").to_string(),
     })
 }
 
@@ -160,6 +187,20 @@ fn run(config: Config) -> MyResult<i32> {
     }
     if let Some(limit) = config.examples {
         return list_examples(&regex, limit, &mut out);
+    }
+    if let Some(automaton) = &config.graph {
+        let (graph, name) = if automaton == "nfa" {
+            (graph::nfa_graph(&config.regex)?, "NFA")
+        } else {
+            (graph::dfa_graph(&regex), "DFA")
+        };
+        let text = if config.format == "mermaid" {
+            graph::to_mermaid(&graph)
+        } else {
+            graph::to_dot(&graph, name)
+        };
+        write!(out, "{}", text)?;
+        return Ok(EXIT_OK);
     }
     let interactive = stdin().is_terminal();
     if interactive {

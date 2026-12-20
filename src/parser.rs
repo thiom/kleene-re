@@ -1,5 +1,6 @@
 use crate::ast::{Counter, Node};
 use crate::nfa::NFA;
+use crate::nfa_fragment::NFAFragment;
 use crate::scanner::Scanner;
 use crate::tokens::{Token, TokenType};
 
@@ -166,12 +167,17 @@ impl Parser {
     /// Corresponds to the production:
     /// <expr> -> <subexpr> EOF
     pub fn expr(&mut self) -> Result<NFA, String> {
+        Ok(self.fragment()?.to_nfa())
+    }
+
+    /// Like `expr`, but stops before the NFA is finished: the fragment still
+    /// has its transition table in the open, which `--graph nfa` draws
+    pub fn fragment(&mut self) -> Result<NFAFragment, String> {
         let node = self.subexpr()?;
         self.eat(TokenType::EOF)?;
 
         let mut counter = Counter::new();
-        let fragment = node.to_fragment(&mut counter);
-        Ok(fragment.to_nfa())
+        Ok(node.to_fragment(&mut counter))
     }
 
     /// Corresponds to the production:

@@ -376,6 +376,75 @@ fn examples_cannot_be_combined_with_other_modes() {
 }
 
 #[test]
+fn graph_prints_graphviz_by_default() {
+    cli()
+        .args(["x", "--graph", "dfa"])
+        .write_stdin("this is not read\n")
+        .assert()
+        .success()
+        .stdout(
+            "digraph DFA {\n    rankdir=LR;\n    node [shape=circle];\n    \
+             start [shape=point];\n    start -> 0;\n    1 [shape=doublecircle];\n    \
+             0 -> 1 [label=\"x\"];\n}\n",
+        );
+}
+
+#[test]
+fn graph_of_the_nfa_shows_epsilon_transitions() {
+    cli()
+        .args(["ab", "-g", "nfa"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("digraph NFA {"))
+        .stdout(predicate::str::contains("1 -> 2 [label=\"ε\"];"));
+}
+
+#[test]
+fn graph_in_mermaid() {
+    cli()
+        .args(["x", "-g", "dfa", "--format", "mermaid"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("flowchart LR\n"))
+        .stdout(predicate::str::contains("s0 -->|\"x\"| s1"));
+}
+
+#[test]
+fn graph_arguments_are_checked() {
+    // unknown automaton or format, --format without --graph, other modes
+    for args in [
+        vec!["a", "-g", "pdf"],
+        vec!["a", "-g", "dfa", "-f", "png"],
+        vec!["a", "--format", "dot"],
+        vec!["a", "-g", "dfa", "-n", "2"],
+        vec!["a", "-g", "dfa", "-e", "a"],
+        vec!["a", "-g", "dfa", "-t"],
+    ] {
+        cli()
+            .args(&args)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::starts_with("error:"));
+    }
+}
+
+#[test]
+fn graph_of_a_bad_regex_is_an_error() {
+    assert_regex_error_with_args(&["(a", "-g", "nfa"], "'(' is never closed");
+}
+
+/// Like assert_regex_error, with extra arguments
+fn assert_regex_error_with_args(args: &[&str], message: &str) {
+    cli()
+        .args(args)
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains(message));
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

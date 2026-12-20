@@ -36,6 +36,8 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-t`, `--print_tokens` | Print the regex's tokens and exit (section 5) |
 | `-e`, `--equiv REGEX2` | Compare the languages of REGEX and REGEX2 and exit (section 6) |
 | `-n`, `--examples N` | List the N shortest strings that REGEX accepts and exit (section 7) |
+| `-g`, `--graph nfa\|dfa` | Print REGEX's NFA or DFA as a graph and exit (section 8) |
+| `-f`, `--format dot\|mermaid` | Graph format for `--graph`; `dot` (Graphviz) is the default |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -241,7 +243,52 @@ string, 30 characters long, immediately. As with `--equiv`, regexes with
 very large automata, such as "the 16th character from the end is `a`", take
 a moment (about a second).
 
-## 8. Error messages
+## 8. Drawing the automata
+
+`--graph` prints one of the automata the program builds from the regex:
+
+* `--graph nfa`: the NFA from Thompson's construction, with its
+  ε-transitions (labelled `ε`), exactly as it is built from the syntax tree.
+* `--graph dfa`: the DFA that matching uses. The dead state is left out, so
+  a character with no arrow means the string is rejected. This DFA is not
+  minimised: states that behave the same may still be separate.
+
+States are numbered from 0, which is the start (marked with an arrow from
+nowhere); accepting states are double circles. Each arrow lists every
+character that makes that move, with runs such as `a-z` shortened and a
+space shown as `␣`.
+
+The output is a graph description, in one of two formats (`--format`):
+
+* `dot` (default): [Graphviz](https://graphviz.org). Turn it into a picture
+  with `kleene-re 'a(b|c)*' --graph dfa | dot -Tsvg > dfa.svg` (or `-Tpng`).
+* `mermaid`: [Mermaid](https://mermaid.js.org). Paste it into a
+  ` ```mermaid ` block in Markdown; GitHub, GitLab and many editors draw it
+  directly.
+
+For example, `kleene-re 'a(b|c)*' --graph dfa --format mermaid` prints the
+following, shown here as Mermaid draws it:
+
+```mermaid
+flowchart LR
+    start[" "]
+    s0((0))
+    s1(((1)))
+    s2(((2)))
+    s3(((3)))
+    start --> s0
+    s0 -->|"a"| s1
+    s1 -->|"b"| s2
+    s1 -->|"c"| s3
+    s2 -->|"b"| s2
+    s2 -->|"c"| s3
+    s3 -->|"b"| s2
+    s3 -->|"c"| s3
+    classDef hidden fill:none,stroke:none
+    class start hidden
+```
+
+## 9. Error messages
 
 | Message | Cause |
 | --- | --- |

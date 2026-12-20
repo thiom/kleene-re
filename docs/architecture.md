@@ -22,7 +22,8 @@ two consecutive empty lines also end it.
 With `--equiv REGEX2`, the program instead compares the languages of two
 regular expressions and, if they differ, prints the shortest string that
 only one of them accepts. With `--examples N`, it lists the N shortest
-strings of the language (section 9).
+strings of the language, and with `--graph nfa|dfa` it prints one of its
+automata as a Graphviz or Mermaid graph (section 9).
 
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
@@ -74,6 +75,7 @@ src/
   automaton.rs            Automaton: the complete DFA of a regex, explicitly
   language.rs             language operations: equivalence (--equiv),
                           shortest strings (--examples)
+  graph.rs                drawing the NFA or DFA as Graphviz DOT or Mermaid (--graph)
   dfa.rs                  DFA and Recognizer: runs the input string through the automaton
 tests/
   cli.rs                  end-to-end tests that run the compiled binary (assert_cmd)
@@ -181,6 +183,7 @@ flowchart TB
 
         lang["<b>Language operations</b><br/><i>[Component: language.rs]</i><br/><br/>shortest_difference(),<br/>shortest_strings()"]
         auto["<b>Automaton</b><br/><i>[Component: automaton.rs]</i><br/><br/>Complete explicit DFA,<br/>live states, finiteness"]
+        graph["<b>Graph</b><br/><i>[Component: graph.rs]</i><br/><br/>NFA / DFA as a graph,<br/>DOT and Mermaid output"]
     end
 
     term -- "argv, stdin" --> cli
@@ -199,13 +202,16 @@ flowchart TB
     facade -- "dfa.recognizer().accepts()" --> dfa
     cli -- "--equiv: shortest_difference(&a, &b)<br/>--examples: shortest_strings(&a, n)" --> lang
     lang -- "Automaton::new(&a)" --> auto
+    cli -- "--graph: nfa_graph / dfa_graph,<br/>to_dot / to_mermaid" --> graph
+    graph -- "dfa: Automaton::new" --> auto
+    graph -. "nfa: Parser::fragment()" .-> parse
     auto -- "next_state(), is_accepting()" --> dfa
     lang -- "alphabet(), dfa()" --> facade
     lang -- "next_state(), is_accepting()" --> dfa
 
     classDef comp fill:#2b2b2b,stroke:#d0d0d0,stroke-width:1.5px,color:#f0f0f0
     classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
-    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa,lang,auto comp
+    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa,lang,auto,graph comp
     class term external
 ```
 
@@ -220,6 +226,7 @@ flowchart TB
 | `NFA` | Immutable ε-NFA; ε-closure; build the DFA | `DFA` |
 | `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states, built on demand and cached; feed the input through it | — |
 | `language` | Operations on the languages of regexes, built on their DFAs: `shortest_difference` (equivalence), `shortest_strings` (examples) | `Regex`, `DFA`, `Automaton` |
+| `graph` | Turn the NFA (from the parser's fragment) or the DFA (from `Automaton`) into a drawable `Graph`, and print it as Graphviz DOT or Mermaid | `Parser`, `NFAFragment`, `Automaton` |
 | `Automaton` | The reachable part of a regex's DFA as an explicit table, numbered 0..; live states, finiteness, "accepts in exactly k steps" | `Regex`, `DFA` |
 
 ### 4.4 Level 4: Code
@@ -276,6 +283,7 @@ classDiagram
         +MAX_DEPTH: usize = 200
         +new(scanner: Scanner) Parser
         +expr() Result~NFA~
+        +fragment() Result~NFAFragment~
         -subexpr() Result~Node~
         -seq() Result~Node~
         -subseq() Result~Node~
@@ -309,6 +317,7 @@ classDiagram
         +union_all(alternatives, start) NFAFragment
         +concat(other) NFAFragment
         +star(start) NFAFragment
+        +edges() Vec
         -absorb(other) HashSet~i32~
         -connect_accepts_to(target)
         +to_nfa() NFA
@@ -357,6 +366,22 @@ classDiagram
         -list_strings_of_length(automaton, accepts_in, length, limit, found)
     }
 
+    class Graph {
+        +states: usize
+        +accepting: Vec~bool~
+        +edges: Vec
+    }
+
+    class graph {
+        <<module>>
+        +nfa_graph(regex) Result~Graph~
+        +dfa_graph(regex) Graph
+        +to_dot(graph, name) String
+        +to_mermaid(graph) String
+        -grouped(edges) Vec
+        -label(symbols) String
+    }
+
     class Automaton {
         +symbols: Vec~u8~
         +transitions: Vec~Vec~usize~~
@@ -397,6 +422,9 @@ classDiagram
     language ..> DFA : next_state(), is_accepting()
     language ..> Difference : returns
     language ..> Automaton : builds
+    graph ..> Graph : builds
+    graph ..> Automaton : dfa_graph
+    graph ..> Parser : nfa_graph
     Automaton ..> DFA : explores
 ```
 
@@ -985,6 +1013,52 @@ flowchart TB
 * The strings are printed quoted (`{:?}`), so the empty string shows as `""`
   and spaces at the ends are visible.
 
+### 9.3 Drawing the automata (`--graph`)
+
+`graph.rs` turns one of the regex's automata into a `Graph` (states
+0..n, 0 the start, accepting flags, one labelled edge per pair of states)
+and prints it as Graphviz DOT (`to_dot`, the default) or as a Mermaid
+flowchart (`to_mermaid`, `--format mermaid`).
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart LR
+    regex["REGEX"] --> which{"--graph"}
+    which -- "nfa" --> frag["Parser::fragment()<br/>edges(), renumbered<br/>breadth-first"]
+    which -- "dfa" --> auto["Automaton::new()<br/>dead states left out"]
+    frag --> g["Graph<br/>edges grouped and labelled"]
+    auto --> g
+    g --> fmt{"--format"}
+    fmt -- "dot (default)" --> dot["digraph … { … }"]
+    fmt -- "mermaid" --> mer["flowchart LR …"]
+
+    classDef box fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef result fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    class regex,which,frag,auto,g,fmt box
+    class dot,mer result
+```
+
+* **NFA.** The finished `NFA` keeps its transition table inside a closure
+  (section 4.4), so it cannot be listed. `Parser::fragment()` stops one step
+  earlier and returns the `NFAFragment`, whose `edges()` lists every
+  transition; `expr()` is now `fragment()` followed by `to_nfa()`. The
+  labels from `Counter` (starting at 2) are renumbered 0.. breadth-first
+  from the start, so the drawing reads left to right.
+* **DFA.** Built from the complete `Automaton` (section 9.2), keeping only
+  live states (and the start): the dead state and its transitions would add
+  an arrow for every character to every state without telling anything, and
+  textbooks leave it out too. The DFA is the unminimised one from the subset
+  construction, the same one that matching uses.
+* **Labels.** All characters that move between the same two states share one
+  edge. `label` sorts them, puts `ε` first, shortens runs of three or more
+  consecutive characters to `a-z`, shows a space as `␣` and control
+  characters as escapes (`\t`, `\x01`). The format writers then escape what
+  their syntax needs: `"` and `\` for DOT, `"`, `#`, `<` and `>` as entity
+  codes (`#quot;` …) for Mermaid.
+* **Mermaid** output declares every node before the first edge and hides
+  the start marker with a `classDef`, the same technique as the diagrams in
+  this document.
+
 ## 10. Error handling
 
 | Situation | Where | What the user sees |
@@ -1064,8 +1138,8 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (87 tests), and end-to-end tests in
-`tests/cli.rs` (35 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (96 tests), and end-to-end tests in
+`tests/cli.rs` (40 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -1074,12 +1148,13 @@ strings (18,000 cases).
 | `parser.rs` | Each grammar method returns the right `Node` variant: flat `Union`/`Concat`, `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; `tokens()` returns the token stream of `a(b\|c)*`, and nothing for an empty regex; every syntax error cause with its position; the exact message and pointer; long regexes are cut around the error |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
+| `graph.rs` | NFA of `ab` and `a*` exactly (states, accepting, ε-edges); NFA of a syntax error; DFA without the dead state; the unminimised DFA of `(a\|b)*`; labels (order, `ε`, ranges, `␣`, escapes); exact DOT and Mermaid output with escaping |
 | `automaton.rs` | States and transitions of `a(b\|c)*`, the dead state, live states, finite and infinite languages (the dead state's loop does not count), lengths accepted in exactly k steps |
 | `language.rs` | Shortest strings in shortlex order; all strings of finite languages; the empty string; limit 0; a shortest string 30 characters long found directly; gaps between lengths; every listed string is accepted and the list is strictly increasing. Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `main.rs` | `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -1150,6 +1225,12 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
   the search never enters a dead end, so a string 30 characters long is
   found as fast as a short one. The explicit automaton is also the basis for
   the planned export, minimisation and counting.
+* `--graph` prints a text format (DOT or Mermaid) instead of an image: it
+  needs no graphics library, the output can be versioned and pasted into
+  Markdown, and Graphviz or a Markdown viewer does the layout. The option is
+  named after what it shows (`--graph nfa|dfa`), with the format as a
+  separate `--format`, so more automata (such as a minimised DFA) and
+  formats can be added without new flags.
 * The exit status follows `grep` and `diff` (0 yes, 1 no, 2 error), so
   scripts can use `--equiv` directly, e.g. in an autograder.
 
