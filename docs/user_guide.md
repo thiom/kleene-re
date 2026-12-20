@@ -1,41 +1,111 @@
-## Compiling and running
+# User guide
 
-- [Install Rust and Cargo](https://www.rust-lang.org/tools/install)
-- in the repository root (the directory containing `Cargo.toml`), run  
-```cargo run "<YOUR REGEX>"```  
-- or print instructions by running  
-```cargo run -- --help```
+`kleene-re` reads one regular expression from the command line and then
+tests strings against it, one line at a time. This guide covers running the
+program, the regex syntax, examples and the error messages. How the program
+works inside is described in [architecture.md](./architecture.md).
 
-NOTE: The regex must be given inside quotes
+## 1. Running the program
 
-## Usage
+Install [Rust and Cargo](https://www.rust-lang.org/tools/install), then, in
+the repository root (the directory with `Cargo.toml`):
 
-The following operators are supported
+```sh
+cargo run -- 'a(b|c)*'
+```
 
-|Operator  |Syntax  | Matches|
---- | --- | --- |
-|Union | 0\|1 | "0" or "1"|  
-|Star |a* | 0 or more "a"|
-|Concatenation | ab | "a" followed by "b"|
-|Group | (a\|b)* | 0 or more "a" or "b"|
+Everything after `--` goes to the program instead of to Cargo. To build an
+optimised binary once and run it directly:
 
-- Empty string (epsilon) is represented by empty parentheses ```()```, or by leaving one side of a union empty: 
-```"(Hello)( world|)!"``` accepts "Hello!" and "Hello world!". An empty regex ```""``` accepts only the empty string.
-- If you want to add a space at the front or at the end of the regex, you need to wrap it inside parenthases. 
-So ```"(  )a"``` accepts " a" and ```"b(  )*"``` accepts "b", "b " and "b &nbsp; &nbsp; &nbsp;". 
-Spaces between characters are interpreted just as you'd expect, so ```"x y"``` accepts "x y", but not "xy".
-- Only ASCII characters are supported.
-- Parentheses can be nested at most 200 levels deep. The length of the regex is not limited.
-- If you want to include operator symbols as non-operators, you need to use backslash in front of them, e.g. 
-```"\*\*\*"``` accepts the string "***". This may apply to some other special characters as well.
+```sh
+cargo build --release
+./target/release/kleene-re 'a(b|c)*'
+```
 
-Once you run the program with your regex, it will start asking you strings and tell if the regex accepts or 
-rejects the them. Two consecutive empty strings will exit the program. Here's an example:
+**Quoting.** Put the regex in single quotes. Without quotes the shell would
+treat `|` as a pipe, `*` as a file pattern and `(` `)` as syntax. Double
+quotes also work in most cases, but the shell still processes `\`, `$` and
+`!` inside them.
+
+**A regex that starts with `-`** would be read as an option. Put `--` before
+it: `./target/release/kleene-re -- '-1'`, or with Cargo
+`cargo run -- -- '-1'`.
+
+| Option | Meaning |
+| --- | --- |
+| `-t`, `--print_tokens` | Print the regex's tokens and exit (section 5) |
+| `-h`, `--help` | Show usage |
+| `-V`, `--version` | Show the version |
+
+## 2. Syntax
+
+### Operators
+
+| Operator | Syntax | Matches |
+| --- | --- | --- |
+| Concatenation | `ab` | `a` followed by `b` |
+| Union | `a\|b` | `a` or `b` |
+| Kleene star | `a*` | zero or more `a`s: `""`, `a`, `aa`, … |
+| Group | `(ab)*` | zero or more repetitions of `ab`: `""`, `ab`, `abab`, … |
+
+### Precedence
+
+The star binds tightest, then concatenation, then union. Use parentheses to
+group differently.
+
+| Regex | Means | Accepts | Rejects |
+| --- | --- | --- | --- |
+| `ab*` | `a(b*)` | `a`, `abbb` | `abab` |
+| `(ab)*` | | `""`, `abab` | `aba` |
+| `ab\|c` | `(ab)\|c` | `ab`, `c` | `ac` |
+| `a\|bc*` | `a\|(b(c*))` | `a`, `bccc` | `abc` |
+
+Repeated stars are allowed and mean the same as one: `a**` = `a*`.
+
+### The empty string
+
+Empty parentheses `()` match the empty string, and so does an empty side of
+a union: `colo(u|)r` accepts `color` and `colour`. Together with the star
+this gives the other common operators:
+
+| Usual notation | Write it as | Example |
+| --- | --- | --- |
+| `x?` (optional) | `(x\|)` | `colo(u\|)r` |
+| `x+` (one or more) | `xx*` | `aa*` |
+| `[abc]` (character class) | `(a\|b\|c)` | `(a\|b\|c)*` |
+
+An empty regex (`''`) accepts only the empty string.
+
+### Special characters and escaping
+
+Only five characters are special: `|`, `*`, `(`, `)` and `\`. To match one of
+them literally, put a backslash in front of it: `\*\*\*` accepts `***`, and
+`a\\` accepts `a\`. A backslash in front of any other character just means
+that character. A backslash at the very end of the regex is a syntax error.
+
+### Spaces
+
+A space is an ordinary character: `x y` accepts `x y` but not `xy`, and
+`x( |)y` accepts both `xy` and `x y`.
+
+Spaces at the very start or end of the regex are removed before it is
+compiled. To keep one, put it in a group: `( )a` accepts ` a`, and `b( )*`
+accepts `b`, `b ` and `b   `.
+
+### Limits
+
+* Only ASCII characters are allowed, in the regex and in the test strings.
+* Parentheses can be nested at most 200 levels deep. The length of the regex
+  is not limited.
+
+## 3. Testing strings
+
+After the regex is compiled, the program asks for strings. Type one and
+press Enter; the answer is `ACCEPT` or `REJECT`. In a terminal it looks like
+this:
 
 ```
-cargo run "a(b|c)*"
-    Finished dev [unoptimized + debuginfo] target(s) in 0.06s
-     Running `target/debug/kleene-re 'a(b|c)*'`
+$ cargo run -q -- 'a(b|c)*'
 Regex read successfully
 
 Give a string (two consecutive empty strings will exit the program)
@@ -50,26 +120,52 @@ REJECT
 
 Give a string (two consecutive empty strings will exit the program)
 Regular expression is: a(b|c)*
-abc
+abcb
 ACCEPT
 ```
 
-### Some example expressions
+* **The whole string must match.** `a(b|c)*` rejects `xab` and `abd`, even
+  though they contain a match. There is no searching inside a string.
+* **Everything on the line counts**, including spaces at the start and end.
+* **The empty string can be tested:** press Enter on an empty line and the
+  program answers for `""`.
+* **Quitting:** two empty lines in a row end the program. Ctrl-D counts as an
+  empty line, so pressing it twice also quits.
+* A string with non-ASCII characters is not tested: the program prints a
+  message and asks for the next string.
 
-```"(a|b)(a|b)*"``` accepts any string that only contains characters 'a' and 'b' and does not accept en empty string.  
-e.g. "b", "a", "abba" and "babbaabbabababa" are accepted  
+Strings can also be piped in, one per line:
 
-```"(Hello)( world|()*)!"``` only accepts the strings "Hello!" and "Hello world!".  
+```sh
+printf 'a\nabc\nb\n' | ./target/release/kleene-re 'a(b|c)*'
+```
 
-```"(0|(-|()*)(1|2|3|4|5|6|7|8|9)(0|1|2|3|4|5|6|7|8|9)*)"``` recognizes all valid integers.  
-e.g. "100", "-9999991" and "0" are accepted, whereas "-0", "09", "000001" and "0.1" are rejected  
+## 4. Examples
 
-There is also an option to print the tokens for a given regular expression. This will just print the tokens and 
-exit the program
+| Regex | Language | Accepts | Rejects |
+| --- | --- | --- | --- |
+| `(a\|b)(a\|b)*` | non-empty strings of `a`s and `b`s | `b`, `abba` | `""`, `abc` |
+| `(0\|1)*1` | binary strings that end in `1` | `1`, `0101` | `10`, `""` |
+| `(a\|b)*abb` | strings of `a`s and `b`s that end in `abb` | `abb`, `babb` | `ab` |
+| `Hello( world\|)!` | exactly two strings | `Hello!`, `Hello world!` | `Hello` |
+| `\*\*\*` | exactly `***` | `***` | `*` |
+
+Integers without leading zeros:
 
 ```
-cargo run "a(b|c)*" -t
+(0|(-|)(1|2|3|4|5|6|7|8|9)(0|1|2|3|4|5|6|7|8|9)*)
+```
 
+accepts `100`, `-9999991` and `0`, and rejects `-0`, `09`, `000001` and
+`0.1`.
+
+## 5. Printing tokens
+
+`-t` prints the tokens the scanner produces and exits without testing any
+strings. It is mainly useful for seeing how escapes are read:
+
+```
+$ cargo run -q -- 'a(b|c)*' -t
 Token(Char, a)
 Token(LeftParen, ()
 Token(Char, b)
@@ -78,3 +174,15 @@ Token(Char, c)
 Token(RightParen, ))
 Token(Star, *)
 ```
+
+## 6. Error messages
+
+| Message | Cause |
+| --- | --- |
+| `Parsing error. Check the syntax of the regular expression.` | Unbalanced parentheses, a `*` with nothing before it (`*a`, `(*)`), or a `\` at the end |
+| `Regular expression is nested too deeply (maximum 200 levels of parentheses).` | More than 200 nested parentheses |
+| `Regular expression must contain valid ASCII characters only. Try again` | The regex has a non-ASCII character such as `ä` |
+| `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character; the program goes on to the next string |
+| `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
+
+After an error in the regex, the program exits.

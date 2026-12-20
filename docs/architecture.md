@@ -812,8 +812,8 @@ state per input byte, each storing up to m NFA states. It is never emptied
 while the program runs.
 
 Measured with a release build on two 200,000-character strings, the cache
-took `(a|…|z)*(a|…|z)*` from 2.81 s to 0.21 s and the integer regex of the
-user guide from 0.46 s to under 0.01 s (the second input fails on its first
+took `(a|…|z)*(a|…|z)*` from 2.81 s to 0.21 s and an integer regex (the
+user guide's, written with `(-|()*)`) from 0.46 s to under 0.01 s (the second input fails on its first
 character, so the dead-state check stops matching there).
 
 Compilation, measured the same way (median of 5 runs, process start-up of

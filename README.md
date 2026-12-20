@@ -1,42 +1,90 @@
-# kleene-re: Regular Expressions Interpreter
+# kleene-re
 
-## Overview
+A small regular expression engine written in Rust. You give it a regular
+expression, it compiles the expression into a finite automaton, and then it
+tells you, string by string, whether each string belongs to the language the
+expression describes.
 
-This is an interpreter for regular expressions. It is a command-line app that takes a regex 
-as an initial input. After that, it will read given input strings one by one and tell if the language (defined by the RE) 
-recognizes them or not. The syntax of the regex is based on the formal definition of 
-[regular expressions](https://en.wikipedia.org/wiki/Regular_expression) 
-in 
-[formal language theory](https://en.wikipedia.org/wiki/Formal_language).
+The syntax is the one from
+[formal language theory](https://en.wikipedia.org/wiki/Regular_expression#Formal_language_theory):
+union, concatenation and the Kleene star, which the project is named after.
 
-Regexes will support the following operators:
+```
+$ cargo run -q -- 'a(b|c)*'
+Regex read successfully
 
-|Operator  |Syntax  | Matches|
---- | --- | --- |
-|Union | 0\|1 | "0" or "1"|  
-|Star |a* | 0 or more "a"|
-|Concatenation | ab | "a" followed by "b"|
-|Group | (a\|b)* | 0 or more "a" or "b"|
+Give a string (two consecutive empty strings will exit the program)
+Regular expression is: a(b|c)*
+abcb
+ACCEPT
+```
 
+## Syntax
 
-## Implementation
+| Operator | Example | Matches |
+| --- | --- | --- |
+| Concatenation | `ab` | `a` followed by `b` |
+| Union | `a\|b` | `a` or `b` |
+| Kleene star | `a*` | zero or more `a`s |
+| Group | `(a\|b)*` | zero or more characters, each `a` or `b` |
+| Empty string | `()` or `colo(u\|)r` | the empty string; here `color` and `colour` |
+| Escape | `\*` | a literal `*` (also `\|`, `\(`, `\)`, `\\`) |
 
-An regular expression can be viewed as a simple programming language. The purpose of this program is to make the RE 
-into an executable program that will read input strings and determine whether they belong to the language that is defined by the 
-RE. The interpretation part of the program mostly follows common design patterns for writing interpreters. 
-That is, there is a scanner (or lexer) that will read input as characters one by one and split it into tokens. These 
-tokens will then be passed to the parser which will try to understand some syntactical structure from the input and 
-construct an AST (abstract syntax tree). After that, the AST will be coverted into NFA (nondeterministic finite automaton) 
-and the NFA will be converted into DFA (deterministic finite automaton). These two conversion are based on the 
-techniques described in the books "Introduction to the Theory of Computation" and "Engineering a Compiler". 
-Finally, the DFA will be used for testing if the language (defined by the regex) will recognize the 
-input strings. 
+The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
+means `(ab)|c`. A string is accepted only if the **whole** string matches.
+Regexes and test strings must be ASCII.
+
+The [user guide](./docs/user_guide.md) covers the syntax in detail, with
+examples and error messages.
+
+## How it works
+
+The program is built like a small interpreter: a regular expression is
+treated as a tiny programming language and compiled into an automaton that
+"runs" the input strings.
 
 ![Overview: scanner, parser, AST, NFA, DFA](./docs/img/kleene-re-overview.png)
 
-### Docs
+1. The **scanner** splits the regex into tokens.
+2. The recursive-descent **parser** checks the syntax and builds an
+   **abstract syntax tree**.
+3. The tree is turned into a **nondeterministic finite automaton** (NFA)
+   with Thompson's construction.
+4. The NFA is turned into a **deterministic finite automaton** (DFA) with the
+   subset construction. The DFA is built lazily, one state at a time as the
+   input reaches it, and every state is cached, so matching runs in time
+   linear in the length of the input.
+5. The **recognizer** feeds each input string through the DFA and answers
+   `ACCEPT` or `REJECT`.
 
-[Usage instructions](./docs/user_guide.md)  
+The constructions follow Sipser, *Introduction to the Theory of Computation*,
+and Cooper & Torczon, *Engineering a Compiler*. The engine uses only Rust's
+standard library; `clap` handles the command line.
 
-[Architecture](./docs/architecture.md) 
+## Building and running
 
+You need [Rust and Cargo](https://www.rust-lang.org/tools/install).
+
+```sh
+cargo run -- 'a(b|c)*'          # compile and run
+cargo run -- --help             # options
+cargo build --release           # optimised binary: target/release/kleene-re
+```
+
+Put the regex in single quotes so the shell doesn't interpret `|`, `*`, `(`,
+`)` or `\`. Type a string and press Enter to test it; two empty lines in a
+row end the program.
+
+## Testing
+
+```sh
+cargo test             # unit tests and end-to-end tests of the binary
+./gen_coverage.sh      # HTML coverage report in coverage/ (needs grcov)
+```
+
+## Documentation
+
+* [User guide](./docs/user_guide.md): syntax, examples, options and error
+  messages
+* [Architecture](./docs/architecture.md): how the program is built, with
+  diagrams of every part
