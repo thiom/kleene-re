@@ -42,7 +42,8 @@ impl Parser {
         parser
     }
 
-    pub fn print_tokens(&mut self) {
+    /// Reads the rest of the regex and returns its tokens (for `-t`)
+    pub fn tokens(&mut self) -> Vec<Token> {
         let mut tokens = vec![self.current_token.clone()];
         self.current_token = self.scanner.get_next_token();
         loop {
@@ -53,9 +54,7 @@ impl Parser {
             tokens.push(token);
             self.current_token = self.scanner.get_next_token();
         }
-        for token in tokens {
-            println!("{}", token);
-        }
+        tokens
     }
 
     /// Consumes a token and proceeds to the next one
@@ -267,12 +266,22 @@ mod tests {
     }
 
     #[test]
-    fn print_tokens() {
-        let regex = "ab".to_string();
-        let scanner = Scanner::new(regex);
+    fn tokens() {
+        let scanner = Scanner::new("a(b|c)*".to_string());
         let mut parser = Parser::new(scanner);
-        parser.print_tokens();
-        assert!(true);
+        let types: Vec<TokenType> = parser.tokens().iter().map(|t| t.type_).collect();
+        assert_eq!(
+            types,
+            [
+                TokenType::Char,
+                TokenType::LeftParen,
+                TokenType::Char,
+                TokenType::Union,
+                TokenType::Char,
+                TokenType::RightParen,
+                TokenType::Star,
+            ]
+        );
     }
 
     #[test]

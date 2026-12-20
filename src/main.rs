@@ -12,7 +12,7 @@ use crate::regex::Regex;
 use crate::scanner::Scanner;
 use clap::{crate_version, App, Arg};
 use std::error::Error;
-use std::io::{stdin, stdout, BufRead, Write};
+use std::io::{self, stdin, stdout, BufRead, Write};
 
 type MyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -58,28 +58,35 @@ fn main() {
     }
 
     pub fn run(config: Config) -> MyResult<()> {
+        // Errors are returned, so main() prints them to stderr and exits with 1.
+        // Output goes through writeln!, which returns write errors (such as a
+        // closed pipe) instead of panicking like println!
+        let mut out = stdout();
+
         // Checked before both modes: tokens hold one byte, so non-ASCII
         // characters would be truncated by the token dump too
-        // Errors are returned, so main() prints them to stderr and exits with 1
         if !config.regex.is_ascii() {
             return Err("Regular expression must contain valid ASCII characters only.".into());
         };
         if config.print_tokens {
             let scanner = Scanner::new(config.regex);
             let mut parser = Parser::new(scanner);
-            parser.print_tokens();
+            for token in parser.tokens() {
+                writeln!(out, "{}", token)?;
+            }
         } else {
             match Regex::new(config.regex.to_string()) {
                 Err(err) => return Err(err.into()),
                 Ok(regex) => {
-                    println!("Regex read successfully");
+                    writeln!(out, "Regex read successfully")?;
                     let mut empty_strings = 0;
                     loop {
-                        println!(
+                        writeln!(
+                            out,
                             "\nGive a string (two consecutive empty strings will exit the program)"
-                        );
-                        println!("Regular expression is: {}", &config.regex);
-                        let _ = stdout().flush();
+                        )?;
+                        writeln!(out, "Regular expression is: {}", &config.regex)?;
+                        out.flush()?;
                         // Read raw bytes: read_line() fails on invalid UTF-8.
                         // Invalid bytes become U+FFFD, which is not ASCII, so
                         // the line gets the usual non-ASCII warning below
@@ -108,8 +115,8 @@ fn main() {
                         }
 
                         match regex.matches(input.to_string()) {
-                            Ok(true) => println!("ACCEPT"),
-                            Ok(false) => println!("REJECT"),
+                            Ok(true) => writeln!(out, "ACCEPT")?,
+                            Ok(false) => writeln!(out, "REJECT")?,
                             // A warning, not an answer: stdout only gets answers
                             Err(_) => eprintln!(
                                 "The string must contain valid ASCII characters only. Try again"
@@ -123,6 +130,13 @@ fn main() {
     }
 
     if let Err(e) = get_args().and_then(run) {
+        // The reader of our output has gone away (e.g. `| head -1`): there is
+        // nobody left to tell, so stop quietly like other command-line tools
+        if let Some(io_error) = e.downcast_ref::<io::Error>() {
+            if io_error.kind() == io::ErrorKind::BrokenPipe {
+                std::process::exit(0);
+            }
+        }
         eprintln!("{}", e);
         std::process::exit(1);
     }

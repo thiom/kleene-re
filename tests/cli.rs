@@ -181,6 +181,37 @@ fn invalid_utf8_input_is_rejected_and_the_loop_continues() {
 }
 
 #[test]
+fn closed_output_pipe_ends_quietly() {
+    // Like `printf ... | kleene-re a | head -1`: read one line, then close
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(assert_cmd::cargo::cargo_bin("kleene-re"))
+        .arg("a")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        // Fails once the program has exited; that is expected
+        let _ = stdin.write_all("a\n".repeat(100_000).as_bytes());
+    });
+    let mut first_line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first_line)
+        .unwrap();
+    // dropping the reader above closed the pipe
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+
+    assert_eq!(first_line, "Regex read successfully\n");
+    assert!(output.status.success(), "{:?}", output.status);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")
