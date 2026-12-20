@@ -374,7 +374,7 @@ sequenceDiagram
     participant Recognizer
 
     User->>CLI: kleene-re "a(b|c)*" [-t]
-    CLI->>CLI: get_args() (clap), trim regex
+    CLI->>CLI: get_args() (clap)
 
     alt regex is not ASCII
         CLI-->>User: stderr: "Regular expression must contain valid ASCII characters only.", exit 1
@@ -515,8 +515,8 @@ sequenceDiagram
   of the `String`, which is O(1) and avoids keeping an index.
 * There is no separate concatenation token: concatenation is implicit and is
   recognised by the parser from the look-ahead token.
-* `main.rs` trims leading and trailing whitespace from the argument, so a
-  leading or trailing space must be written inside parentheses (`"(  )a"`).
+* The argument is used exactly as given, so spaces at the start or end of
+  the regex are ordinary characters (`' a'` accepts ` a`).
 
 ### 6.2 Grammar (`parser.rs`)
 
@@ -862,7 +862,7 @@ strings (18,000 cases).
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
 `#[cfg(test)] mod tests` blocks (64 tests), and end-to-end tests in
-`tests/cli.rs` (20 tests) that run the compiled `kleene-re` binary with
+`tests/cli.rs` (21 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -874,7 +874,7 @@ strings (18,000 cases).
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `main.rs` | `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; CRLF line endings |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,

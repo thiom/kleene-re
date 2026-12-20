@@ -213,6 +213,16 @@ fn closed_output_pipe_ends_quietly() {
 }
 
 #[test]
+fn spaces_at_the_ends_of_the_regex_are_kept() {
+    assert_eq!(answers(" a", " a\na\n"), ["ACCEPT", "REJECT"]);
+    assert_eq!(answers("a ", "a \na\n"), ["ACCEPT", "REJECT"]);
+    // an escaped space is an ordinary character too
+    assert_eq!(answers("a\\ ", "a \na\n"), ["ACCEPT", "REJECT"]);
+    // a regex of only spaces
+    assert_eq!(answers("  ", "  \n \n"), ["ACCEPT", "REJECT"]);
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

@@ -66,7 +66,9 @@ fn get_args() -> MyResult<Config> {
         .get_matches();
 
     Ok(Config {
-        regex: matches.value_of_lossy("regex").unwrap().trim().to_string(),
+        // Used exactly as given: the shell has already removed the quotes, and
+        // spaces at the ends are part of the regex (e.g. an escaped `a\ `)
+        regex: matches.value_of_lossy("regex").unwrap().to_string(),
         print_tokens: matches.is_present("print_tokens"),
     })
 }

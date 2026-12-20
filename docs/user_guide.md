@@ -85,12 +85,10 @@ that character. A backslash at the very end of the regex is a syntax error.
 
 ### Spaces
 
-A space is an ordinary character: `x y` accepts `x y` but not `xy`, and
-`x( |)y` accepts both `xy` and `x y`.
-
-Spaces at the very start or end of the regex are removed before it is
-compiled. To keep one, put it in a group: `( )a` accepts ` a`, and `b( )*`
-accepts `b`, `b ` and `b   `.
+A space is an ordinary character, wherever it is: `x y` accepts `x y` but
+not `xy`, `x( |)y` accepts both `xy` and `x y`, `' a'` accepts ` a`, and
+`'b *'` accepts `b`, `b ` and `b   `. Quote the regex so the shell keeps the
+spaces.
 
 ### Limits
 
