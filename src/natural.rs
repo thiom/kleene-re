@@ -14,16 +14,16 @@ pub struct Natural {
 }
 
 impl Natural {
-    pub fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Natural { limbs: Vec::new() }
     }
 
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.limbs.is_empty()
     }
 
     /// self += other × factor
-    pub fn add_scaled(&mut self, other: &Natural, factor: u32) {
+    pub(crate) fn add_scaled(&mut self, other: &Natural, factor: u32) {
         if factor == 0 || other.is_zero() {
             return;
         }

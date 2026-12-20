@@ -6,14 +6,14 @@ use std::collections::HashSet;
 pub struct NFA {
     start_state: i32,
     accept_states: HashSet<i32>,
-    transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String>>,
+    transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String> + Send>,
 }
 
 impl NFA {
     pub fn new(
         start_state: i32,
         accept_states: HashSet<i32>,
-        transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String>>,
+        transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String> + Send>,
     ) -> Self {
         NFA {
             start_state,

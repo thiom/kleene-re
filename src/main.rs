@@ -1,24 +1,6 @@
-mod ast;
-mod automaton;
-mod charset;
-mod dfa;
-mod graph;
-mod language;
-mod natural;
-mod nfa;
-mod nfa_fragment;
-mod parser;
-mod regex;
-mod scanner;
-mod to_regex;
-mod tokens;
-
-use crate::automaton::{Automaton, Combine};
-use crate::parser::Parser;
-use crate::regex::Regex;
-use crate::scanner::{Scanner, Syntax};
-use crate::to_regex::ToRegexError;
 use clap::{crate_version, App, Arg};
+use kleene_re::to_regex::{self, ToRegexError};
+use kleene_re::{graph, language, Automaton, Combine, Regex, Syntax, MAX_DEPTH};
 use std::error::Error;
 use std::io::{self, stdin, stdout, BufRead, IsTerminal, Write};
 
@@ -423,9 +405,7 @@ fn run(config: Config) -> MyResult<i32> {
         return Err("Regular expression must contain valid ASCII characters only.".into());
     };
     if config.print_tokens {
-        let scanner = Scanner::with_syntax(config.regex.clone(), config.syntax());
-        let mut parser = Parser::new(scanner);
-        for token in parser.tokens() {
+        for token in kleene_re::tokens(&config.regex, config.syntax()) {
             writeln!(out, "{}", token)?;
         }
         return Ok(EXIT_OK);
@@ -471,7 +451,7 @@ fn run(config: Config) -> MyResult<i32> {
             Err(ToRegexError::TooDeep) => Err(format!(
                 "The regex would nest parentheses more than {} levels deep, which this \
                  program cannot read back. --graph min-dfa shows the automaton instead.",
-                Parser::MAX_DEPTH
+                MAX_DEPTH
             )
             .into()),
         };

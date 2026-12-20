@@ -1,18 +1,28 @@
+//! Tokens: what the scanner turns the characters of a regex into
+
 use crate::charset::{class_text, CharSet};
 use std::fmt::{self, Display, Formatter};
 
+/// The kind of a token
 #[derive(Debug, Copy, PartialOrd, PartialEq, Clone)]
 pub enum TokenType {
+    /// `*`
     Star,
+    /// `)`
     RightParen,
+    /// `(`
     LeftParen,
+    /// An ordinary character, or an escaped one such as `\*`
     Char,
+    /// `|`
     Union,
+    /// The parser's placeholder before it has read the first token
     NoOp,
     /// Malformed input, e.g. a backslash at the end of the regex.
     /// No grammar rule accepts it, so it always ends in a parse error;
     /// `Scanner::error` says what is wrong
     Invalid,
+    /// The end of the regex
     EOF,
     // The rest only come from the extended syntax (-E)
     /// `.`: any ASCII character
@@ -26,18 +36,24 @@ pub enum TokenType {
     /// `{n}`, `{n,}`, `{n,m}` or `{,m}`: at least `min`, at most `max`
     /// (no limit if `None`)
     Repeat {
+        /// The fewest repetitions
         min: u32,
+        /// The most repetitions, if there is a limit
         max: Option<u32>,
     },
 }
 
+/// One token of a regex; it displays as e.g. `Token(Char, a)`
 #[derive(Clone, PartialEq, Debug)]
 pub struct Token {
+    /// The kind of token
     pub type_: TokenType,
+    /// The character it was read from (for `Char`, the character itself)
     pub value: u8,
 }
 
 impl Token {
+    /// A token of the given kind, read from `value`
     pub fn new(type_: TokenType, value: u8) -> Self {
         Token { type_, value }
     }

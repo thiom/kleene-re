@@ -17,7 +17,9 @@ enum Symbol {
 /// An automaton ready to draw: states 0..states, 0 is the start
 #[derive(Debug, PartialEq)]
 pub struct Graph {
+    /// The number of states
     pub states: usize,
+    /// `accepting[state]`: is the state accepting?
     pub accepting: Vec<bool>,
     /// (from, to, label), one edge per pair of states, sorted
     pub edges: Vec<(usize, usize, String)>,

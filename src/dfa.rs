@@ -13,7 +13,7 @@ pub type StateId = usize;
 /// `transitions`; after that it is a single table lookup.
 pub struct DFA {
     pub accept_states: HashSet<i32>,
-    pub transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32>>,
+    pub transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32> + Send>,
     cache: RefCell<Cache>,
 }
 
@@ -39,7 +39,7 @@ impl DFA {
     pub fn new(
         start_state: HashSet<i32>,
         accept_states: HashSet<i32>,
-        transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32>>,
+        transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32> + Send>,
     ) -> Self {
         let dfa = DFA {
             accept_states,

@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 /// The order in which characters are tried and listed: printable characters
 /// (space to `~`) in ASCII order first, then control characters. Plain
 /// ASCII order would start every list of a complement with a NUL character.
-pub fn display_key(character: u8) -> u16 {
+pub(crate) fn display_key(character: u8) -> u16 {
     if (0x20..=0x7e).contains(&character) {
         character as u16
     } else {
@@ -175,6 +175,8 @@ pub fn count_all_strings(automaton: &Automaton) -> Option<Natural> {
 /// A string that one language contains and the other does not
 #[derive(Debug, PartialEq)]
 pub struct Difference {
+    /// The shortest such string (the first in display order among equally
+    /// short ones)
     pub string: String,
     /// true if the first language contains `string`, false if the second does
     pub accepted_by_first: bool,

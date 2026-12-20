@@ -107,10 +107,30 @@ row, or Ctrl-D, end the program. Strings can also be piped in, one per line;
 with `-x` (`--filter`) the program prints the matching lines instead of
 `ACCEPT` or `REJECT`.
 
+## Using it as a library
+
+The engine is also a Rust library, `kleene_re`. Add it as a dependency
+(e.g. `kleene-re = { git = "https://github.com/thiom/kleene-re" }`), then:
+
+```rust
+use kleene_re::{language, Automaton, Combine, Regex, Syntax};
+
+let regex = Regex::with_syntax("[a-z]+@[a-z]+\\.com", Syntax::Extended)?;
+assert_eq!(regex.matches("someone@example.com"), Ok(true));
+
+// languages: strings of a's and b's without "aa"
+let all = Automaton::new(&Regex::new("(a|b)*")?);
+let with_aa = Automaton::new(&Regex::new("(a|b)*aa(a|b)*")?);
+let no_aa = all.product(&with_aa, Combine::Minus);
+assert_eq!(language::count_strings(&no_aa, 10).to_string(), "144");
+```
+
+`cargo doc --open` shows the documentation of the API.
+
 ## Testing
 
 ```sh
-cargo test             # unit tests and end-to-end tests of the binary
+cargo test             # unit, end-to-end, library and documentation tests
 ./gen_coverage.sh      # HTML coverage report in coverage/ (needs grcov and llvm-tools)
 ```
 

@@ -74,7 +74,9 @@ docs/
   user_guide.md           usage instructions
   img/                    figures used in the README and the report
 src/
-  main.rs                 CLI: argument parsing (clap), the read–match loop
+  lib.rs                  library root (crate kleene_re): the public API, re-exports
+  main.rs                 CLI: argument parsing (clap), the read–match loop;
+                          uses only the library's public API
   regex.rs                Regex: public facade, compiles a regex and matches strings
   tokens.rs               TokenType and Token
   charset.rs              CharSet: a set of ASCII characters as a u128, written as a class
@@ -94,13 +96,15 @@ src/
   dfa.rs                  DFA and Recognizer: runs the input string through the automaton
 tests/
   cli.rs                  end-to-end tests that run the compiled binary (assert_cmd)
+  library.rs              tests that use the library through its public API only
 ```
 
 Dependencies between modules only point "down the pipeline": the scanner
 knows nothing about the parser, the AST knows nothing about tokens, and the
 automata know nothing about syntax. `regex.rs` is the only module that wires
-the whole pipeline together, and `main.rs` only talks to `Regex` (plus
-`Scanner`/`Parser` for the `-t` token dump).
+the whole pipeline together. The crate is a library (`lib.rs`) plus a
+binary (`main.rs`) that uses it like any other crate would, through the
+public API (section 4.2), so the CLI cannot reach into the pipeline.
 
 ## 4. Architecture (C4)
 
@@ -146,7 +150,9 @@ flowchart TB
 
     subgraph boundary["kleene-re [Software System]"]
         direction TB
-        bin["<b>kleene-re binary</b><br/><i>[Container: Rust executable]</i><br/><br/>CLI front end + regex engine<br/>in a single process"]
+        bin["<b>kleene-re binary</b><br/><i>[Container: Rust executable, main.rs]</i><br/><br/>CLI front end: arguments,<br/>input and output, exit status"]
+        lib["<b>kleene_re library</b><br/><i>[Container: Rust library crate, lib.rs]</i><br/><br/>Regex engine and language<br/>operations, public API"]
+        other["<b>Other Rust programs</b><br/><i>[External: crates that depend on kleene-re]</i>"]
         tests["<b>Unit test harness</b><br/><i>[Container: cargo test binary]</i><br/><br/>cfg(test) modules compiled<br/>together with the engine"]
         cov["<b>Coverage report</b><br/><i>[Container: static HTML, coverage/]</i><br/><br/>Generated, not version-controlled"]
     end
@@ -154,31 +160,49 @@ flowchart TB
     user -- "Types" --> term
     term -- "argv: REGEX [-t]<br/>stdin: one string per line" --> bin
     bin -- "stdout: ACCEPT / REJECT, tokens,<br/>prompts (terminal only)<br/>stderr: error messages, warnings" --> term
-    tests -- "Calls the engine modules directly<br/>(same source, test build)" --> bin
+    bin -- "Regex, Automaton, language,<br/>graph, to_regex, tokens" --> lib
+    other -. "the same public API" .-> lib
+    tests -- "Calls the engine modules directly<br/>(same source, test build)" --> lib
     tests -- "Writes .profraw → grcov" --> cov
 
     classDef person fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
     classDef container fill:#2b2b2b,stroke:#d0d0d0,stroke-width:2px,color:#f0f0f0
     classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
     class user person
-    class bin,tests,cov container
-    class term external
+    class bin,lib,tests,cov container
+    class term,other external
 ```
 
-There is only one deployable container, the `kleene-re` executable. The
-crate has no `lib.rs`; the engine modules are private modules of the binary
-crate, so they cannot be used as a library from another crate.
+The package builds two crates from the same sources: the library
+`kleene_re` (`src/lib.rs`) and the executable `kleene-re` (`src/main.rs`),
+which depends on the library. The library's public API is small:
 
-### 4.3 Level 3: Components (inside the binary)
+| Item | What it is |
+| --- | --- |
+| `Regex` | `new`, `with_syntax`, `with_options` (syntax and searching) compile; `matches` answers for one string |
+| `Syntax` | `Classic` or `Extended` |
+| `Automaton`, `Combine` | The complete DFA of a regex: `new`, `accepts`, `complement`, `product`, `minimized`, `len`, `dead_states`, `is_infinite` |
+| `language` | `shortest_strings`, `shortest_difference` (`Difference`), `count_strings`, `count_all_strings` (`Natural`) |
+| `graph` | `nfa_graph`, `dfa_graph` (`Graph`), `to_dot`, `to_mermaid` |
+| `to_regex` | `to_regex`, `ToRegexError`, `MAX_LENGTH` |
+| `tokens`, `Token`, `TokenType`, `CharSet`, `MAX_DEPTH` | The token dump of `-t` and the nesting limit |
+
+The pipeline itself (scanner, parser, AST, NFA, DFA) stays private, and so
+do the fields of `Automaton` and helpers such as `with_symbols`: they can
+change without breaking users of the crate. `lib.rs` has
+`#![warn(missing_docs)]`, and its documentation has examples that `cargo
+test` runs (doc tests).
+
+### 4.3 Level 3: Components
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
 flowchart TB
     term["<b>Terminal</b><br/><i>[External]</i>"]
 
-    subgraph bin["kleene-re binary [Container]"]
+    subgraph bin["kleene-re package [Containers: kleene_re library + kleene-re binary]"]
         direction TB
-        cli["<b>CLI</b><br/><i>[Component: main.rs]</i><br/><br/>clap arguments, ASCII check,<br/>read–match loop, filter, exit rule"]
+        cli["<b>CLI</b><br/><i>[Component: main.rs, the binary]</i><br/><br/>uses only the public API (lib.rs):<br/>clap arguments, ASCII check,<br/>read–match loop, filter, exit rule"]
         facade["<b>Regex</b><br/><i>[Component: regex.rs]</i><br/><br/>Facade: new() compiles,<br/>matches() runs a string"]
 
         subgraph front["Front end: syntax"]
@@ -1630,10 +1654,13 @@ strings (18,000 cases).
 
 ## 13. Testing
 
-`cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (150 tests), and end-to-end tests in
-`tests/cli.rs` (69 tests) that run the compiled `kleene-re` binary with
-`assert_cmd`, feed it stdin and check stdout/stderr.
+`cargo test` runs four kinds of tests: unit tests next to the code in
+`#[cfg(test)] mod tests` blocks (138 in the library, 12 in `main.rs`),
+end-to-end tests in `tests/cli.rs` (69 tests) that run the compiled
+`kleene-re` binary with `assert_cmd`, feed it stdin and check
+stdout/stderr, tests in `tests/library.rs` (4 tests) that use only the
+library's public API, as another crate would, and the examples in the
+library's documentation (6 doc tests).
 
 | Module | Covers |
 | --- | --- |
@@ -1651,6 +1678,7 @@ strings (18,000 cases).
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column. Searching: matches anywhere, ε matches everything, and no extra columns |
 | `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement. The description mentions `-S` |
 | `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters; `-S` matches anywhere in the line, with `--filter` prints the lines like `grep` (also with `--minus` and `--not`), and works with `--count`, `--equiv` and `--to-regex` |
+| `tests/library.rs` | The public API: matching in both syntaxes and with searching, errors, moving a `Regex` to another thread, language operations, minimisation, `to_regex`, graphs and tokens |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -1701,8 +1729,19 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
   fixed limit with a clear error instead of a crash. A fully iterative
   parser would remove the limit too, but no realistic regex comes close to
   200 levels.
-* `Regex` is a small facade, so `main.rs` does not need to know about
-  automata.
+* `Regex` is a small facade, so users of the library do not need to know
+  about the pipeline.
+* The library came after the CLI. Its API exposes what the CLI needs and
+  nothing more, and the CLI uses only that API, so the API is exercised by
+  every CLI test. Errors are plain `String` messages, the ones the CLI
+  prints, rather than an error enum per failure; `to_regex` is the
+  exception, since its caller has to tell the cases apart.
+* `Regex` is `Send` but not `Sync`: matching fills the DFA cache through a
+  `RefCell`. Making it `Sync` would need a lock around the cache on every
+  cache miss, so each thread gets its own `Regex` instead. The transition
+  closures carry a `Send` bound so that a `Regex` can at least be moved to
+  another thread; without it, the library test that does so did not
+  compile.
 
 **Automata**
 

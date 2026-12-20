@@ -19,11 +19,11 @@ const ASCII: usize = 128;
 #[derive(Debug, PartialEq)]
 pub struct Automaton {
     /// The characters with a column of their own, in ASCII order
-    pub symbols: Vec<u8>,
+    pub(crate) symbols: Vec<u8>,
     /// transitions[state][column] = the state reached with that column's
     /// character(s)
-    pub transitions: Vec<Vec<usize>>,
-    pub accepting: Vec<bool>,
+    pub(crate) transitions: Vec<Vec<usize>>,
+    pub(crate) accepting: Vec<bool>,
 }
 
 /// How a product automaton combines the answers of its two parts
@@ -36,7 +36,7 @@ pub enum Combine {
 }
 
 impl Automaton {
-    pub const START: usize = 0;
+    pub(crate) const START: usize = 0;
 
     /// Builds the reachable part of `regex`'s DFA. The number of states can
     /// be exponential in the length of the regex.
@@ -76,12 +76,12 @@ impl Automaton {
 
     /// Is there an "other" column (some ASCII character without its own)?
     #[cfg(test)]
-    pub fn has_other(&self) -> bool {
+    pub(crate) fn has_other(&self) -> bool {
         self.symbols.len() < ASCII
     }
 
     /// The column that `character` (ASCII) belongs to
-    pub fn column_of(&self, character: u8) -> usize {
+    pub(crate) fn column_of(&self, character: u8) -> usize {
         self.symbols
             .binary_search(&character)
             .unwrap_or(self.symbols.len())
@@ -99,7 +99,7 @@ impl Automaton {
     /// The same automaton with a column for each of `symbols`, which must
     /// include all of `self.symbols` (in ASCII order). Characters that move
     /// from "other" to a column of their own get a copy of the "other" column
-    pub fn with_symbols(&self, symbols: &[u8]) -> Automaton {
+    pub(crate) fn with_symbols(&self, symbols: &[u8]) -> Automaton {
         let other = symbols.len() < ASCII;
         let transitions = self
             .transitions
@@ -173,6 +173,10 @@ impl Automaton {
         }
     }
 
+    /// The number of states, the dead state included. Never 0: there is
+    /// always a start state (so there is no `is_empty`; an automaton for the
+    /// empty language still has one state)
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.transitions.len()
     }
@@ -324,7 +328,7 @@ impl Automaton {
 
     /// For every state: can an accepting state be reached from it? States
     /// that cannot are dead ends.
-    pub fn live(&self) -> Vec<bool> {
+    pub(crate) fn live(&self) -> Vec<bool> {
         let mut predecessors = vec![Vec::new(); self.len()];
         for (state, row) in self.transitions.iter().enumerate() {
             for &target in row {
@@ -385,7 +389,7 @@ impl Automaton {
     /// The states from which an accepting state is reached in exactly one
     /// more step than from the states in `previous`, i.e. given the states
     /// that accept in exactly k steps, the ones that accept in k + 1
-    pub fn accept_in_one_more_step(&self, previous: &[bool]) -> Vec<bool> {
+    pub(crate) fn accept_in_one_more_step(&self, previous: &[bool]) -> Vec<bool> {
         self.transitions
             .iter()
             .map(|row| row.iter().any(|&target| previous[target]))

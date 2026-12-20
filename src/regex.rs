@@ -5,6 +5,19 @@ use crate::scanner::{Scanner, Syntax};
 use crate::tokens::TokenType;
 use std::collections::BTreeSet;
 
+/// A compiled regular expression: its NFA and the lazily built DFA that
+/// matches strings against it.
+///
+/// ```
+/// use kleene_re::Regex;
+///
+/// let regex = Regex::new("a(b|c)*").unwrap();
+/// assert_eq!(regex.matches("abcb"), Ok(true));
+/// assert_eq!(regex.matches("xab"), Ok(false)); // the whole string must match
+/// ```
+///
+/// A `Regex` can be moved to another thread (`Send`) but not shared between
+/// threads (`Sync`): matching fills its DFA cache. Give each thread its own.
 pub struct Regex {
     dfa: DFA,
     /// The characters that need a column of their own when exploring the
@@ -15,19 +28,37 @@ pub struct Regex {
 }
 
 impl Regex {
-    /// A regex in the classic syntax
-    #[cfg(test)]
+    /// Compiles `regex` in the classic syntax: union `|`, concatenation,
+    /// star `*`, grouping `( )` and `\\` escapes.
+    ///
+    /// Fails with a message (`Parsing error at position N: …` and a pointer
+    /// into the regex) if the regex is not ASCII or not well formed.
     pub fn new(regex: &str) -> Result<Regex, String> {
         Regex::with_syntax(regex, Syntax::Classic)
     }
 
-    #[cfg(test)]
+    /// Compiles `regex` in the given syntax.
+    ///
+    /// ```
+    /// use kleene_re::{Regex, Syntax};
+    ///
+    /// let regex = Regex::with_syntax("[a-z]+[0-9]{2}", Syntax::Extended).unwrap();
+    /// assert_eq!(regex.matches("abc42"), Ok(true));
+    /// assert!(Regex::with_syntax("[a-z", Syntax::Extended).is_err());
+    /// ```
     pub fn with_syntax(regex: &str, syntax: Syntax) -> Result<Regex, String> {
         Regex::with_options(regex, syntax, false)
     }
 
-    /// A regex in `syntax`; with `search`, it matches every string that
-    /// contains a match somewhere (`.*regex.*`)
+    /// Compiles `regex` in the given syntax; with `search`, it matches every
+    /// string that contains a match somewhere (`.*regex.*`).
+    ///
+    /// ```
+    /// use kleene_re::{Regex, Syntax};
+    ///
+    /// let regex = Regex::with_options("cat", Syntax::Classic, true).unwrap();
+    /// assert_eq!(regex.matches("the cat sat"), Ok(true));
+    /// ```
     pub fn with_options(regex: &str, syntax: Syntax, search: bool) -> Result<Regex, String> {
         if !regex.is_ascii() {
             return Err("Regex was not ascii".to_string());
@@ -57,7 +88,7 @@ impl Regex {
     }
 
     /// The characters that need a column of their own (see `alphabet`)
-    pub fn alphabet(&self) -> &BTreeSet<u8> {
+    pub(crate) fn alphabet(&self) -> &BTreeSet<u8> {
         &self.alphabet
     }
 
@@ -65,7 +96,13 @@ impl Regex {
         &self.dfa
     }
 
-    /// Tries to recognize the input string against the DFA
+    /// Is `string` in the language of the regex? The whole string must
+    /// match (unless the regex was compiled with `search`). Fails if the
+    /// string is not ASCII.
+    ///
+    /// Matching takes time linear in the length of the string: DFA states
+    /// are built the first time the input reaches them and then cached in
+    /// the `Regex`, so later calls get faster.
     pub fn matches(&self, string: &str) -> Result<bool, String> {
         if !string.is_ascii() {
             return Err("Input string was not ascii".to_string());
