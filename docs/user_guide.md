@@ -44,6 +44,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `--not` | Language operation: take every ASCII string REGEX does *not* accept (section 10) |
 | `--empty` | Check whether the language is empty and exit (section 10) |
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
+| `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -334,8 +335,8 @@ of REGEX and other regexes:
 The language is REGEX (complemented first if `--not` is given), intersected
 with every `--and`, minus every `--minus`; `--and` and `--minus` can be
 repeated, in any order. **Every other mode then works on this language**:
-testing strings, `--examples`, `--equiv`, `--stats`, `--count` and
-`--graph dfa` or `min-dfa`. (`--graph nfa` is not available, since a combined language is
+testing strings, `--examples`, `--equiv`, `--stats`, `--count`,
+`--to-regex` and `--graph dfa` or `min-dfa`. (`--graph nfa` is not available, since a combined language is
 built directly as a DFA.)
 
 Strings of `a`s and `b`s without `aa`, and a check that a regex for them is
@@ -424,7 +425,41 @@ Counting up to a few thousand characters is instant. Very long lengths
 take longer because the numbers themselves get long: length 100,000 for a
 complement (a 210,000-digit number) takes about 15 seconds.
 
-## 12. Error messages
+## 12. Writing a regex for the language
+
+`--to-regex` goes the other way: from the automaton back to a regex. That
+is most useful for a combined language, which then gets a single regex of
+its own:
+
+```
+$ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --to-regex
+(b|ab)*(a|)
+
+$ kleene-re '(aa)*b*' --and '(a|b)*b' --to-regex
+(aa)*bb*
+```
+
+The result always describes exactly the same language (you can check it
+with `--equiv`), but it is not always the shortest or the one a person would
+write: `colo(u|)r` comes back as `colo(r|ur)`, and for some languages the
+regex gets very long; `(a|b)*abb` comes back as
+`b*a(a|ba)*bb((a|bb*a)(a|ba)*bb)*`.
+
+There are three cases where no regex is printed:
+
+* **The language is empty.** The syntax has no regex for "no strings".
+* **The language uses characters that none of the regexes mention**, as
+  most complements (`--not`) do: writing "any other character" out would
+  take a union of up to 128 characters, control characters included.
+* **The regex would be longer than a million characters.** Some languages
+  have no short regex at all. For "the n-th character from the end is `a`"
+  the regex grows about 30-fold with each step of n: n = 5 already gives
+  142,677 characters, and from n = 6 on `--to-regex` refuses.
+  `--graph min-dfa` shows the automaton instead. For very large automata
+  (tens of thousands of states) it can take a while, up to about 20
+  seconds, before the program finds this out.
+
+## 13. Error messages
 
 | Message | Cause |
 | --- | --- |
@@ -438,6 +473,9 @@ complement (a 210,000-digit number) takes about 15 seconds.
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
 | `REGEX2: …`, `--and: …`, `--minus: …` | Any of the regex errors above, in the regex given to that option |
 | `--graph nfa is not available with --and, --minus or --not: …` | A combined language has no NFA; use `--graph dfa` |
+| `The language is empty, and the regex syntax has no expression …` | `--to-regex` on an empty language |
+| `The language contains characters that none of the regexes mention …` | `--to-regex` on a language that needs "any other character", e.g. from `--not` |
+| `The regex would be longer than 1000000 characters: …` | `--to-regex` on a language whose regex would be too long (section 12) |
 | `--count needs a length or 'all', not '…'` | `--count` was given something other than a whole number ≥ 0 or `all` |
 | `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |
 

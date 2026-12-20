@@ -9,12 +9,14 @@ mod nfa_fragment;
 mod parser;
 mod regex;
 mod scanner;
+mod to_regex;
 mod tokens;
 
 use crate::automaton::{Automaton, Combine};
 use crate::parser::Parser;
 use crate::regex::Regex;
 use crate::scanner::Scanner;
+use crate::to_regex::ToRegexError;
 use clap::{crate_version, App, Arg};
 use std::error::Error;
 use std::io::{self, stdin, stdout, BufRead, IsTerminal, Write};
@@ -50,6 +52,8 @@ pub struct Config {
     empty: bool,
     /// Count the strings of one length, or all of them (--count)
     count: Option<Count>,
+    /// Print a regex for the language (--to-regex)
+    to_regex: bool,
 }
 
 /// What --count counts
@@ -240,6 +244,22 @@ fn get_args() -> MyResult<Config> {
                 .help("Counts the strings of length N in the language, or all of them"),
         )
         .arg(
+            Arg::with_name("to_regex")
+                .short("r")
+                .long("to-regex")
+                .takes_value(false)
+                .conflicts_with_all(&[
+                    "print_tokens",
+                    "equiv",
+                    "examples",
+                    "graph",
+                    "stats",
+                    "empty",
+                    "count",
+                ])
+                .help("Prints a regex for the language (useful with --and, --minus, --not)"),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -307,6 +327,7 @@ fn get_args() -> MyResult<Config> {
                 })?))
             }
         },
+        to_regex: matches.is_present("to_regex"),
     })
 }
 
@@ -348,6 +369,36 @@ fn run(config: Config) -> MyResult<i32> {
     }
     if config.empty {
         return check_empty(&language_of(&config, &regex)?, &mut out);
+    }
+    if config.to_regex {
+        let language = language_of(&config, &regex)?;
+        return match to_regex::to_regex(&language) {
+            Ok(text) => {
+                writeln!(out, "{}", text)?;
+                Ok(EXIT_OK)
+            }
+            Err(ToRegexError::EmptyLanguage) => Err("The language is empty, and the regex \
+                 syntax has no expression for the empty language."
+                .into()),
+            Err(ToRegexError::OtherCharacters) => Err("The language contains characters that \
+                 none of the regexes mention (e.g. from --not). Writing them out would need \
+                 a union of up to 128 characters, control characters included, so \
+                 --to-regex does not do it."
+                .into()),
+            Err(ToRegexError::TooLong) => Err(format!(
+                "The regex would be longer than {} characters: state elimination can \
+                 make regexes exponentially longer than the automaton. \
+                 --graph min-dfa shows the automaton instead.",
+                to_regex::MAX_LENGTH
+            )
+            .into()),
+            Err(ToRegexError::TooDeep) => Err(format!(
+                "The regex would nest parentheses more than {} levels deep, which this \
+                 program cannot read back. --graph min-dfa shows the automaton instead.",
+                Parser::MAX_DEPTH
+            )
+            .into()),
+        };
     }
     if let Some(count) = &config.count {
         let language = language_of(&config, &regex)?;
@@ -688,6 +739,7 @@ mod tests {
             not,
             empty: false,
             count: None,
+            to_regex: false,
         }
     }
 

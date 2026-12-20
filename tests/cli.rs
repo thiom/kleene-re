@@ -670,6 +670,52 @@ fn count_arguments_are_checked() {
 }
 
 #[test]
+fn to_regex_writes_a_regex_for_the_language() {
+    cli()
+        .args(NO_AA)
+        .arg("--to-regex")
+        .assert()
+        .success()
+        .stdout("(b|ab)*(a|)\n");
+    cli()
+        .args(["(aa)*b*", "--and", "(a|b)*b", "-r"])
+        .assert()
+        .success()
+        .stdout("(aa)*bb*\n");
+    cli()
+        .args(["a(b|c)*", "-r"])
+        .assert()
+        .success()
+        .stdout("a(b|c)*\n");
+}
+
+#[test]
+fn to_regex_output_reads_back_as_the_same_language() {
+    let output = cli().args(NO_AA).arg("-r").output().unwrap();
+    let regex = String::from_utf8(output.stdout).unwrap();
+    cli()
+        .args(NO_AA)
+        .args(["--equiv", regex.trim_end_matches('\n')])
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+}
+
+#[test]
+fn to_regex_explains_when_there_is_no_answer() {
+    assert_regex_error_with_args(&["a", "--and", "b", "-r"], "The language is empty");
+    assert_regex_error_with_args(
+        &["a*", "--not", "-r"],
+        "characters that none of the regexes mention",
+    );
+    let eighth_from_the_end = format!("(a|b)*a{}", "(a|b)".repeat(7));
+    assert_regex_error_with_args(
+        &[&eighth_from_the_end, "-r"],
+        "longer than 1000000 characters",
+    );
+}
+
+#[test]
 fn help_describes_the_program() {
     cli()
         .arg("--help")

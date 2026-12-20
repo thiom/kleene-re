@@ -38,7 +38,8 @@ It can also list the shortest strings of a regex's language
 (`--examples N`), draw its NFA, DFA or minimal DFA (`--graph`, as Graphviz or
 Mermaid), count their states (`--stats`), combine it with other regexes
 (`--and`, `--minus`, `--not`), check whether the result is empty
-(`--empty`), count its strings (`--count`), and compare two regexes as languages, showing the shortest
+(`--empty`), count its strings (`--count`), turn it back into a regex
+(`--to-regex`), and compare two regexes as languages, showing the shortest
 string that tells them apart:
 
 ```
@@ -86,6 +87,7 @@ cargo run -- 'a(b|c)*' -g dfa   # draw the DFA (Graphviz; -f mermaid for Mermaid
 cargo run -- '(a|b)*abb' -s     # number of states of the NFA, DFA and minimal DFA
 cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -n 5   # strings without "aa"
 cargo run -- '(a|b)*' -c 100    # count the strings of length 100 (exactly)
+cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -r     # a regex for the result
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

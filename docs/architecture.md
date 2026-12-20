@@ -26,8 +26,9 @@ strings of the language; `--graph nfa|dfa|min-dfa` prints one of its
 automata as a Graphviz or Mermaid graph, and `--stats` counts their states.
 `--and`, `--minus` and `--not` combine REGEX with other regexes into a new
 language (intersection, difference, complement), which every mode then
-works on, `--empty` checks whether a language is empty, and `--count`
-counts its strings of a given length (section 9).
+works on, `--empty` checks whether a language is empty, `--count` counts
+its strings of a given length, and `--to-regex` turns the automaton back
+into a regex (section 9).
 
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
@@ -82,6 +83,7 @@ src/
                           shortest strings (--examples)
   graph.rs                drawing the NFA or DFA as Graphviz DOT or Mermaid (--graph)
   natural.rs              Natural: arbitrary-size natural numbers for --count
+  to_regex.rs             automaton → regex by state elimination (--to-regex)
   dfa.rs                  DFA and Recognizer: runs the input string through the automaton
 tests/
   cli.rs                  end-to-end tests that run the compiled binary (assert_cmd)
@@ -189,6 +191,7 @@ flowchart TB
 
         lang["<b>Language operations</b><br/><i>[Component: language.rs]</i><br/><br/>shortest_difference(),<br/>shortest_strings()"]
         nat["<b>Natural</b><br/><i>[Component: natural.rs]</i><br/><br/>Arbitrary-size counts"]
+        tore["<b>To regex</b><br/><i>[Component: to_regex.rs]</i><br/><br/>State elimination,<br/>simplifying Expr, printing"]
         auto["<b>Automaton</b><br/><i>[Component: automaton.rs]</i><br/><br/>Complete explicit DFA,<br/>live states, finiteness,<br/>minimisation"]
         graph["<b>Graph</b><br/><i>[Component: graph.rs]</i><br/><br/>NFA / DFA as a graph,<br/>DOT and Mermaid output"]
     end
@@ -210,6 +213,8 @@ flowchart TB
     cli -- "--equiv: shortest_difference(&a, &b)<br/>--examples: shortest_strings(&a, n)" --> lang
     lang -- "Automaton::new(&a)" --> auto
     lang -- "count_strings()" --> nat
+    cli -- "--to-regex: to_regex(&language)" --> tore
+    tore -- "minimized(), live()" --> auto
     cli -- "--graph: nfa_graph / dfa_graph,<br/>to_dot / to_mermaid" --> graph
     cli -- "language_of(): Automaton::new,<br/>complement(), product(),<br/>minimized()" --> auto
     graph -- "dfa, min-dfa" --> auto
@@ -218,7 +223,7 @@ flowchart TB
 
     classDef comp fill:#2b2b2b,stroke:#d0d0d0,stroke-width:1.5px,color:#f0f0f0
     classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
-    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa,lang,auto,graph,nat comp
+    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa,lang,auto,graph,nat,tore comp
     class term external
 ```
 
@@ -233,6 +238,7 @@ flowchart TB
 | `NFA` | Immutable ε-NFA; ε-closure; build the DFA | `DFA` |
 | `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states, built on demand and cached; feed the input through it | — |
 | `language` | Questions about languages, answered on their complete DFAs: `shortest_difference` (equivalence), `shortest_strings` (examples, emptiness), `count_strings` / `count_all_strings` (counting); the display order of characters | `Automaton`, `Natural` |
+| `to_regex` | A regex for a language: state elimination on the minimal DFA with simplifying expression constructors, printing with minimal parentheses and escapes; refuses empty languages, "other" characters, and results over a million characters or nested too deeply | `Automaton`, `Parser` (nesting limit) |
 | `Natural` | Natural numbers of any size (base-10⁹ limbs) with the two operations counting needs: `add_scaled` and printing | — |
 | `graph` | Turn the NFA (from the parser's fragment) or the DFA (from `Automaton`) into a drawable `Graph`, and print it as Graphviz DOT or Mermaid | `Parser`, `NFAFragment`, `Automaton` |
 | `Automaton` | A complete DFA over all ASCII characters as an explicit table (a column per character of the regexes plus one for all other characters), numbered 0..; live states, finiteness, "accepts in exactly k steps"; the minimal DFA (Hopcroft); complement and product (intersection, difference) | `Regex`, `DFA` |
@@ -378,6 +384,27 @@ classDiagram
         -count_one_more(automaton, weights, counts) Vec~Natural~
     }
 
+    class to_regex {
+        <<module>>
+        +to_regex(automaton) Result~String~
+        +MAX_LENGTH: usize
+        -union(r, s) Expr
+        -concat(r, s) Expr
+        -star(r) Expr
+        -print(expr, level) String
+        -nesting(text) usize
+    }
+
+    class Expr {
+        <<enumeration>>
+        Nothing
+        Empty
+        Char(u8)
+        Union(Rc~Vec~Expr~~)
+        Concat(Rc~Vec~Expr~~)
+        Star(Rc~Expr~)
+    }
+
     class Natural {
         -limbs: Vec~u32~
         +zero() Natural
@@ -463,6 +490,8 @@ classDiagram
     language ..> Difference : returns
     language ..> Automaton : explores
     language ..> Natural : counts
+    to_regex ..> Automaton : minimized()
+    to_regex ..> Expr : builds
     graph ..> Graph : builds
     graph ..> Automaton : dfa_graph
     graph ..> Parser : nfa_graph
@@ -1296,6 +1325,73 @@ $ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --count 20
 17711
 ```
 
+### 9.7 Back to a regex (`--to-regex`)
+
+`to_regex(automaton)` (`to_regex.rs`) turns a language back into a regex by
+**state elimination**, on the *minimal* DFA (fewer states, shorter regex)
+without its dead states:
+
+1. The live states become the nodes of a graph whose edges are labelled
+   with expressions (`Expr`): one character per transition, alternatives
+   joined by `|`. A new start node has an ε-edge to the old start, and every
+   accepting state an ε-edge to a new end node.
+2. The original states are removed one by one. Removing k replaces every
+   path p → k → q by an edge labelled R(p,k) R(k,k)* R(k,q), joined with
+   any edge p → q already there.
+3. When only the new start and end are left, the label between them is a
+   regex for the language.
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart LR
+    p((p)) -- "R(p,k)" --> k((k))
+    k -- "R(k,k)" --> k
+    k -- "R(k,q)" --> q((q))
+    p -. "R(p,q) | R(p,k) R(k,k)* R(k,q)" .-> q
+
+    classDef state fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    class p,k,q state
+```
+
+* **Order.** The state with the fewest paths through it (incoming × outgoing
+  edges, not counting its loop) is removed first, which keeps the labels
+  short. The graph keeps incoming and outgoing edges per state, so that
+  number is quick to compute, and a priority queue holds the candidates;
+  an entry whose number has changed since it was queued is put back with
+  the new one. A long chain such as a 2,000-character word is removed in
+  near-linear time and comes back unchanged.
+* **Simplification.** `Expr` is only built through `union`, `concat` and
+  `star`, which simplify as they go: ∅ | r = r, ∅ r = ∅, ε r = r, ∅* = ε* = ε,
+  (r*)* = r*, (ε | r)* = r*, ε | r* = r*; unions are flattened, sorted and
+  without duplicates, concatenations flattened. Children are shared (`Rc`),
+  because state elimination copies labels a lot.
+* **Printing** adds only the parentheses the precedence needs (a union
+  inside a concatenation, anything but a single character or group under a
+  star), writes ε as an empty alternative (`(u|)`) or as `()` on its own,
+  and escapes `| * ( ) \`.
+
+The result describes exactly the same language, which the tests check by
+reading every generated regex back and comparing it with `--equiv`'s
+`shortest_difference`, but it is not always the shortest: `colo(u|)r` comes
+back as `colo(r|ur)`, since state elimination does not factor out common
+endings.
+
+**Three cases have no answer** (`ToRegexError`):
+
+* **The empty language**: the syntax has no regex for ∅.
+* **"Other" characters on a live path**, as in most complements: they would
+  have to be written as a union of up to 128 characters, control characters
+  included.
+* **Too long or too deep.** State elimination can produce regexes
+  exponentially longer than the automaton, and some languages have no short
+  regex at all ("the n-th character from the end is `a`": 35, 329, 4,661,
+  142,677 characters for n = 2…5). Every label carries an upper bound on its
+  printed length, kept up to date by addition alone, and elimination stops
+  as soon as a label would pass `MAX_LENGTH` (a million characters), before
+  building it. Without the limit, n = 6 ran out of memory. A result nested
+  more than 200 parentheses deep could not be read back by the parser, so
+  it is refused too.
+
 ## 10. Error handling
 
 | Situation | Where | What the user sees |
@@ -1311,6 +1407,7 @@ $ kleene-re '(a|b)*' --minus '(a|b)*aa(a|b)*' --count 20
 | Any of the regex errors above in REGEX2 (`--equiv`) | `compare` in `main.rs` | The same message prefixed with `REGEX2: `, exit code 2 |
 | Any of the regex errors above in the regex of `--and` or `--minus` | `compile` in `main.rs` | The same message prefixed with `--and: ` or `--minus: `, exit code 2 |
 | `--graph nfa` with `--and`, `--minus` or `--not` | `run` in `main.rs` | `--graph nfa is not available with --and, --minus or --not: …`, exit code 2 |
+| `--to-regex` on an empty language, a language with "other" characters, or one whose regex would be too long or too deep | `to_regex` returns a `ToRegexError`, `main.rs` explains it | A message saying why and, for long ones, suggesting `--graph min-dfa`; exit code 2 |
 | `--count` with something other than a non-negative whole number or `all` | `get_args` in `main.rs` | `--count needs a length or 'all', not '…'`, exit code 2 |
 | `--examples` with something other than a non-negative whole number | `get_args` in `main.rs` | `--examples needs a number of strings, not '…'`, exit code 2 |
 | stdout closed by the reader (e.g. `\| head -1`) | `writeln!` returns `BrokenPipe`, `main()` checks for it | Nothing; the program stops with exit code 0, like other command-line tools |
@@ -1336,6 +1433,7 @@ Let *m* be the length of the regex and *n* the length of an input string.
 | Matching one string | O(n) once the cache is warm; O(n · m log m) worst case | A cached step is one hash lookup. A cache miss looks up each NFA state in the set (at most m), takes the ε-closure in O(m) and builds the O(m log m) `BTreeSet` key. Each `(state, byte)` pair misses only once for the lifetime of the `Regex`, so there are at most n misses per string |
 | Shortest strings (`--examples n`) | O(S · σ · L) + output | S = number of DFA states (built completely first), σ = characters in the regex, L = length of the longest string listed; then O(σ · L) per listed string. Like equivalence, S can be exponential in m: "the 16th character from the end" takes about 0.9 s, the 12th is instant |
 | Minimisation (`--stats`, `--graph min-dfa`) | O(S log S · σ) | Hopcroft's algorithm on the complete DFA of S states (section 9.4). "The 16th from the end" (65,538 DFA states → 65,537 minimal, each with the dead state) takes about 1.4 s in a release build, most of it building the DFA |
+| Back to a regex (`--to-regex`) | minimisation + O(S · d² · L) | S live states, d = edges per state while eliminating, L = label length (at most `MAX_LENGTH`). Chains and small automata are instant; "the n-th from the end" is refused after 0.2 s for n = 6, 1.5 s for n = 12 (4,097 states) and about 20 s for n = 16 (65,537 states) |
 | Counting (`--count n`) | O(n² · S · σ) | n steps of O(S · σ) big-number additions on numbers of O(n) digits; length 10,000 is instant, 100,000 of a complement takes about 15 s |
 | Combining (`--and`, `--minus`, `--not`) | O(P · σ) per operation | P = reachable pairs, at most the product of the two automata's sizes; the complement is O(S) |
 | Equivalence (`--equiv`) | O((S₁ + S₂ + P) · σ) | Both complete DFAs (S₁, S₂ states) are built first, then P = number of reachable pairs of their states is explored; σ = number of columns (characters in the regexes + 1). P is at most the product of the two DFAs' sizes, which can be exponential in m: for "the n-th character from the end is `a`", `(a\|b)*a(a\|b)…(a\|b)`, the DFA has 2ⁿ states. Measured (release build): instant up to n = 12; at n = 16 about 2 s when equivalent and 3.4 s when not |
@@ -1371,6 +1469,10 @@ strings (18,000 cases).
 * The DFA cache has no size limit (section 11). In an interactive session
   it stays small, but a long-running program feeding many very different
   strings to one `Regex` would keep every state it ever reached.
+* `--to-regex` gives a correct regex, not a short one, and refuses
+  languages whose regex would be over a million characters; for very large
+  automata finding that out takes up to about 20 s. It cannot write
+  "other" characters, so most complements have no `--to-regex` output.
 * The complement (`--not`) is taken over all ASCII strings, and only REGEX
   itself can be complemented: there is no way to complement the result of
   `--and` or `--minus`, or a part of a regex (that would need operators in
@@ -1385,8 +1487,8 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (122 tests), and end-to-end tests in
-`tests/cli.rs` (53 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (131 tests), and end-to-end tests in
+`tests/cli.rs` (56 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -1397,12 +1499,13 @@ strings (18,000 cases).
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `graph.rs` | The `other` label in the graph of a complement; the minimal DFA of `(a\|b)*` as one state with a loop; NFA of `ab` and `a*` exactly (states, accepting, ε-edges); NFA of a syntax error; DFA without the dead state; the unminimised DFA of `(a\|b)*`; labels (order, `ε`, ranges, `␣`, escapes); exact DOT and Mermaid output with escaping |
 | `automaton.rs` | Minimal sizes now include the dead state for characters outside the regex (2ⁿ + 1 for "the n-th from the end"). States and transitions of `a(b\|c)*`, the dead state, live states, finite and infinite languages (the dead state's loop does not count), lengths accepted in exactly k steps. Minimisation: sizes and dead states of minimal DFAs (including `(a\|b)*abb` with 4 states), merging of equivalent states, 2ⁿ states for "the n-th from the end", identical minimal DFAs for equivalent regexes, the language is kept, minimising twice changes nothing, and Hopcroft agrees with Moore's simple algorithm on 500 random regexes (the result is truly minimal) |
+| `to_regex.rs` | Simple regexes come back as they were (and `colo(u\|)r` as the equivalent `colo(r\|ur)`), ε, escapes, combined languages, the three refusals (empty, "other" characters, too long), the simplification rules, the nesting count, and a round trip on 300 random regexes: every result reads back as the same language |
 | `natural.rs` | Zero and small numbers, `add_scaled` with carries, 2²⁰⁰ and 128²⁰ (checked against exact integer arithmetic), zero limbs inside a number |
 | `language.rs` | Counting: simple languages (also 2¹⁰⁰), the Fibonacci numbers for "no `aa`", complements counting all 128 ASCII characters (128²⁰ − 1), whole finite and infinite languages, and agreement with brute force (every string over `a`, `b` up to length 6) on 200 random regexes. Display order (printable first); complement (listing, matching, double complement); intersection; difference, and that it equals a regex for the same language; empty languages (no strings, all equivalent); products of automata with different characters keep the "other" column; a difference that only an "other" character shows. Shortest strings in shortlex order; all strings of finite languages; the empty string; limit 0; a shortest string 30 characters long found directly; gaps between lengths; every listed string is accepted and the list is strictly increasing. Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -1495,6 +1598,11 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
 * Equivalence was first implemented on the lazy DFAs; it now runs on
   complete `Automaton`s so that the same code compares plain regexes and
   combined languages. Measured speed stayed about the same.
+* `--to-regex` uses state elimination on the minimal DFA rather than, say,
+  Brzozowski's algebraic method: it is the textbook construction and fits
+  the explicit `Automaton`. Labels carry a length bound so that an
+  exponentially long result is refused before it is built instead of
+  exhausting memory.
 * Counting uses a small big-number type of its own (`Natural`) instead of a
   crate such as `num-bigint`: counting needs only "add a multiple" and
   printing, about 60 lines, and the engine keeps using only the standard
