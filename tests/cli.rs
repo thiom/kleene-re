@@ -5,14 +5,14 @@ fn cli() -> Command {
     Command::cargo_bin("kleene-re").unwrap()
 }
 
-/// Asserts that `regex` is rejected with exit code 1, the message on stderr
+/// Asserts that `regex` is rejected with exit code 2, the message on stderr
 /// and nothing on stdout
 fn assert_regex_error(regex: &str, message: &str) {
     cli()
         .arg(regex)
         .assert()
         .failure()
-        .code(1)
+        .code(2)
         .stdout("")
         .stderr(predicate::str::contains(message))
         .stderr(predicate::str::contains("panicked").not());
@@ -29,7 +29,7 @@ fn lone_backslash_is_a_parse_error() {
 }
 
 #[test]
-fn syntax_error_goes_to_stderr_with_exit_code_1() {
+fn syntax_error_goes_to_stderr_with_exit_code_2() {
     assert_regex_error("(a", "Parsing error at position 1: '(' is never closed");
 }
 
@@ -39,12 +39,12 @@ fn syntax_error_shows_where_it_is() {
 }
 
 #[test]
-fn non_ascii_regex_goes_to_stderr_with_exit_code_1() {
+fn non_ascii_regex_goes_to_stderr_with_exit_code_2() {
     assert_regex_error("aλ", "must contain valid ASCII characters only");
 }
 
 #[test]
-fn too_deep_nesting_goes_to_stderr_with_exit_code_1() {
+fn too_deep_nesting_goes_to_stderr_with_exit_code_2() {
     let regex = format!("{}a{}", "(".repeat(201), ")".repeat(201));
     assert_regex_error(&regex, "nested too deeply");
 }
@@ -61,7 +61,7 @@ fn print_tokens_rejects_non_ascii_regex() {
             .args(["aλ", flag])
             .assert()
             .failure()
-            .code(1)
+            .code(2)
             .stderr(predicate::str::contains(
                 "Regular expression must contain valid ASCII characters only",
             ))
@@ -234,6 +234,94 @@ fn piped_output_is_one_answer_per_line() {
         .assert()
         .success()
         .stdout("ACCEPT\nACCEPT\nREJECT\nREJECT\n");
+}
+
+#[test]
+fn unknown_option_exits_with_2() {
+    cli()
+        .arg("--bogus")
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("--bogus"));
+}
+
+#[test]
+fn equivalent_regexes_exit_with_0() {
+    for (first, second) in [
+        ("a*", "a**"),
+        ("(a|b)*", "(a*b*)*"),
+        ("colo(u|)r", "color|colour"),
+    ] {
+        cli()
+            .args([first, "--equiv", second])
+            .assert()
+            .success()
+            .stdout("EQUIVALENT\n");
+    }
+}
+
+#[test]
+fn different_regexes_exit_with_1_and_show_the_shortest_difference() {
+    cli()
+        .args(["ab|c", "--equiv", "a(b|c)"])
+        .assert()
+        .code(1)
+        .stdout("NOT EQUIVALENT\n\"c\" is accepted by REGEX but not by REGEX2\n");
+    // the empty string is shown as ""
+    cli()
+        .args(["(0|1)*1", "-e", "(0|1)*"])
+        .assert()
+        .code(1)
+        .stdout("NOT EQUIVALENT\n\"\" is accepted by REGEX2 but not by REGEX\n");
+}
+
+#[test]
+fn equiv_does_not_read_stdin() {
+    cli()
+        .args(["a", "--equiv", "a"])
+        .write_stdin("b\n")
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+}
+
+#[test]
+fn equiv_regex_may_start_with_a_hyphen() {
+    cli().args(["-1", "--equiv", "-1"]).assert().failure(); // REGEX itself still needs -- before it
+    cli()
+        .args(["--equiv", "-1", "--", "-1"])
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+}
+
+#[test]
+fn equiv_errors_name_the_second_regex() {
+    cli()
+        .args(["a", "--equiv", "(b"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::starts_with(
+            "REGEX2: Parsing error at position 1: '(' is never closed",
+        ));
+    cli()
+        .args(["a", "--equiv", "bλ"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "REGEX2: Regular expression must contain",
+        ));
+}
+
+#[test]
+fn equiv_and_print_tokens_cannot_be_combined() {
+    cli()
+        .args(["a", "-t", "--equiv", "a"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be used with"));
 }
 
 #[test]

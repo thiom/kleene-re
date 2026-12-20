@@ -19,6 +19,10 @@ then reads strings from standard input one by one, answering `ACCEPT` or
 expression defines. The program ends at the end of input; in a terminal,
 two consecutive empty lines also end it.
 
+With `--equiv REGEX2`, the program instead compares the languages of two
+regular expressions and, if they differ, prints the shortest string that
+only one of them accepts (section 9).
+
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
 searching inside strings: a string is accepted only if the **whole** string
@@ -66,6 +70,7 @@ src/
   ast.rs                  Node (AST) and Counter; Thompson construction (to_fragment)
   nfa_fragment.rs         NFAFragment: partial automaton used while building the NFA
   nfa.rs                  NFA: ε-closure and conversion to DFA
+  language.rs             language operations on DFAs: equivalence (--equiv)
   dfa.rs                  DFA and Recognizer: runs the input string through the automaton
 tests/
   cli.rs                  end-to-end tests that run the compiled binary (assert_cmd)
@@ -170,6 +175,8 @@ flowchart TB
             nfa["<b>NFA</b><br/><i>[nfa.rs]</i><br/><br/>ε-closure,<br/>to_dfa()"]
             dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy, cached subset states,<br/>runs input bytes"]
         end
+
+        lang["<b>Language operations</b><br/><i>[Component: language.rs]</i><br/><br/>Product of DFAs:<br/>shortest_difference()"]
     end
 
     term -- "argv, stdin" --> cli
@@ -186,16 +193,19 @@ flowchart TB
     facade -- "nfa.to_dfa()" --> nfa
     nfa -- "creates (closure over NFA)" --> dfa
     facade -- "dfa.recognizer().accepts()" --> dfa
+    cli -- "--equiv: shortest_difference(&a, &b)" --> lang
+    lang -- "alphabet(), dfa()" --> facade
+    lang -- "next_state(), is_accepting()" --> dfa
 
     classDef comp fill:#2b2b2b,stroke:#d0d0d0,stroke-width:1.5px,color:#f0f0f0
     classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
-    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa comp
+    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa,lang comp
     class term external
 ```
 
 | Component | Responsibility | Knows about |
 | --- | --- | --- |
-| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop at end of input (or, in a terminal, after two empty lines) | `Regex`, and `Scanner` + `Parser` for `-t` |
+| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop at end of input (or, in a terminal, after two empty lines); for `--equiv`, print the comparison; set the exit status | `Regex`, `language`, and `Scanner` + `Parser` for `-t` |
 | `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
 | `Scanner` | Turn characters into tokens; a backslash makes the next character a literal | `Token` |
 | `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
@@ -203,6 +213,7 @@ flowchart TB
 | `NFAFragment` | Mutable automaton under construction: start state, accept states, transition table | `NFA` |
 | `NFA` | Immutable ε-NFA; ε-closure; build the DFA | `DFA` |
 | `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states, built on demand and cached; feed the input through it | — |
+| `language` | Operations on the languages of regexes, built on their DFAs: `shortest_difference` (equivalence) | `Regex`, `DFA` |
 
 ### 4.4 Level 4: Code
 
@@ -325,6 +336,18 @@ classDiagram
         -next: HashMap
     }
 
+    class Difference {
+        +string: String
+        +accepted_by_first: bool
+    }
+
+    class language {
+        <<module>>
+        +shortest_difference(first, second) Option~Difference~
+        -symbols(regexes) BTreeSet~u8~
+        -path_to(pair, reached_from) String
+    }
+
     class Recognizer {
         -dfa: &DFA
         -current_state: StateId
@@ -350,6 +373,9 @@ classDiagram
     DFA *-- Cache : owns
     DFA ..> Recognizer : recognizer()
     Recognizer o-- DFA : borrows
+    language ..> Regex : alphabet(), dfa()
+    language ..> DFA : next_state(), is_accepting()
+    language ..> Difference : returns
 ```
 
 The function-typed fields have these exact signatures:
@@ -818,28 +844,95 @@ matches are independent. `matches` takes `&self`: the only thing that
 changes between strings is the DFA cache, and it only ever grows with
 states and transitions that are correct for every input.
 
-## 9. Error handling
+## 9. Language operations (`language.rs`)
+
+The automata are not only used for matching: because a DFA describes a
+language exactly, two regexes can be compared as languages.
+
+### 9.1 Equivalence (`--equiv`)
+
+`shortest_difference(first, second)` returns `None` if the two regexes
+describe the same language, and otherwise a `Difference`: the shortest
+string that only one of them accepts, and which one.
+
+It explores the **product automaton** breadth-first. A product state is a
+pair (state of the first DFA, state of the second); reading a character moves
+both. The languages differ exactly when some reachable pair has one accepting
+and one non-accepting state, and the string that leads there is a
+counterexample. Breadth-first order makes the first one found the shortest;
+trying the characters in ASCII order makes it the first in ASCII order
+among strings of that length, so the answer is always the same.
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    start["queue = [(start₁, start₂)]"] --> pop{"queue empty?"}
+    pop -- "yes" --> eq["EQUIVALENT<br/>(None)"]
+    pop -- "no" --> take["take the next pair (p, q)"]
+    take --> diff{"accepting(p) ≠ accepting(q)?"}
+    diff -- "yes" --> found["NOT EQUIVALENT<br/>string = path to (p, q)"]
+    diff -- "no" --> step["for each symbol c:<br/>(p', q') = (next(p, c), next(q, c))"]
+    step --> seen{"(p', q') seen before?"}
+    seen -- "no" --> push["remember how it was reached,<br/>add to queue"]
+    seen -- "yes" --> pop
+    push --> pop
+
+    classDef box fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef result fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    class start,pop,take,diff,step,seen,push box
+    class eq,found result
+```
+
+* **Symbols.** Only characters that appear in one of the regexes can lead
+  anywhere but the dead state (`Regex::alphabet`, collected from the regex's
+  `Char` tokens). Every other character sends both DFAs to their dead state,
+  so they all behave alike, and one stand-in for them is enough: the first
+  unused character among `a`–`z`, `0`–`9`, the other printable characters
+  and then the rest of ASCII. A difference can never *need* such a
+  character, but trying one keeps the search honest.
+* **The DFAs are the same lazy, cached ones** used for matching (section
+  8.2): the search calls `DFA::next_state` and `DFA::is_accepting`, so only
+  the states the search reaches are ever built, and they are built once.
+* **Rebuilding the string.** Each new pair remembers the pair and symbol it
+  was first reached from (`reached_from`), and `path_to` follows those links
+  back to the start.
+
+Example: `a*b*` and `(a|b)*` are not equivalent. Every string of length 0
+and 1 gets the same answer from both, so the search moves on to length 2,
+and `ba` (accepted only by `(a|b)*`) is the first such string in ASCII
+order after `aa` and `ab`:
+
+```
+$ kleene-re 'a*b*' --equiv '(a|b)*'
+NOT EQUIVALENT
+"ba" is accepted by REGEX2 but not by REGEX
+```
+
+## 10. Error handling
 
 | Situation | Where | What the user sees |
 | --- | --- | --- |
-| No regex argument, unknown flag | clap | Usage message on stderr, exit code 1 |
-| Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only.` on stderr, exit code 1 |
-| Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error at position N: <cause>` and a pointer into the regex (section 6.2) on stderr, exit code 1 |
-| More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` on stderr, exit code 1 |
-| Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 1 |
+| No regex argument, unknown flag, `-t` with `--equiv` | clap, `get_matches_safe` in `main.rs` | Usage message on stderr, exit code 2 |
+| Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only.` on stderr, exit code 2 |
+| Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error at position N: <cause>` and a pointer into the regex (section 6.2) on stderr, exit code 2 |
+| More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` on stderr, exit code 2 |
+| Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 2 |
 | Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again` on stderr; the loop continues with the next string |
 | Test string that is not valid UTF-8 (e.g. Latin-1 `ä`) | `main.rs` reads raw bytes; invalid bytes become U+FFFD, which `Regex::matches` rejects as non-ASCII | Same message as a non-ASCII test string; the loop continues |
-| Read error on stdin | `main.rs` | The error on stderr, exit code 1 |
+| Read error on stdin | `main.rs` | The error on stderr, exit code 2 |
+| Any of the regex errors above in REGEX2 (`--equiv`) | `compare` in `main.rs` | The same message prefixed with `REGEX2: `, exit code 2 |
 | stdout closed by the reader (e.g. `\| head -1`) | `writeln!` returns `BrokenPipe`, `main()` checks for it | Nothing; the program stops with exit code 0, like other command-line tools |
 
 Errors inside the engine are `Result<_, String>`. In `main.rs`, `run()`
 returns them as `Result<_, Box<dyn Error>>` (`MyResult`), and `main()` prints
-any error to stderr and exits with code 1, so scripts can detect a bad regex.
-stdout only gets answers, prompts and tokens. `Regex::new` also
-checks for ASCII, which is redundant with the check in `main.rs` but keeps
-the facade safe on its own.
+any error to stderr and exits with code 2. `run()` itself returns the exit
+status, following `grep` and `diff`: 0 for success (and for equivalent
+regexes), 1 for a negative answer (regexes that are not equivalent), 2 for
+errors. Argument errors from clap use 2 as well (clap's own default is 1), so
+scripts can tell "not equivalent" from "something went wrong". stdout only
+gets answers, prompts and tokens.
 
-## 10. Complexity
+## 11. Complexity
 
 Let *m* be the length of the regex and *n* the length of an input string.
 
@@ -849,6 +942,7 @@ Let *m* be the length of the regex and *n* the length of an input string.
 | NFA construction | O(m) states, O(m log m) time | At most 2 states per character and 1 per `\|`/`*`; combining fragments moves the smaller table into the larger one (section 7) |
 | DFA construction | O(m) | Only the start closure |
 | Matching one string | O(n) once the cache is warm; O(n · m log m) worst case | A cached step is one hash lookup. A cache miss looks up each NFA state in the set (at most m), takes the ε-closure in O(m) and builds the O(m log m) `BTreeSet` key. Each `(state, byte)` pair misses only once for the lifetime of the `Regex`, so there are at most n misses per string |
+| Equivalence (`--equiv`) | O(P · σ) | P = number of reachable pairs of DFA states, σ = number of symbols (characters in the regexes + 1). P is at most the product of the two DFAs' sizes, which can be exponential in m: for "the n-th character from the end is `a`", `(a\|b)*a(a\|b)…(a\|b)`, the DFA has 2ⁿ states. Measured (release build): instant up to n = 12, about 2 s at n = 16 |
 
 Memory after compilation is O(m): the NFA table plus the start state. The
 cache then grows with every new DFA state the input reaches: at most one
@@ -876,19 +970,23 @@ at every inner node, so its time quadrupled whenever the regex doubled:
 Both versions gave identical answers for 300 random regexes × 60 random
 strings (18,000 cases).
 
-## 11. Known limitations
+## 12. Known limitations
 
-* The DFA cache has no size limit (section 10). In an interactive session
+* The DFA cache has no size limit (section 11). In an interactive session
   it stays small, but a long-running program feeding many very different
   strings to one `Regex` would keep every state it ever reached.
+* `--equiv` explores every reachable pair of DFA states, so it takes
+  exponential time for regexes whose DFAs are exponentially large (section
+  11). This is inherent to the problem (equivalence of regular expressions
+  is PSPACE-complete), but there is no time limit or progress output.
 * Parentheses can nest at most 200 levels (section 6.2). The length of the
   regex is not limited: a 1,000,000-character concatenation compiles.
 
-## 12. Testing
+## 13. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (71 tests), and end-to-end tests in
-`tests/cli.rs` (24 tests) that run the compiled `kleene-re` binary with
+`#[cfg(test)] mod tests` blocks (76 tests), and end-to-end tests in
+`tests/cli.rs` (31 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -897,10 +995,11 @@ strings (18,000 cases).
 | `parser.rs` | Each grammar method returns the right `Node` variant: flat `Union`/`Concat`, `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; `tokens()` returns the token stream of `a(b\|c)*`, and nothing for an empty regex; every syntax error cause with its position; the exact message and pointer; long regexes are cut around the error |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
+| `language.rs` | Equivalent pairs in both orders (stars of stars, reordered unions, `(ab)*a` = `a(ba)*`, ε written in different ways); the exact shortest counterexample and which regex accepts it, also when it is `""` or when several strings of that length differ; the counterexample is really accepted by one regex and rejected by the other; the stand-in symbol; regexes without characters |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `main.rs` | `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t` |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -913,7 +1012,7 @@ Every source file is included; test modules (from a top-level
 The script stops if a test fails. At the time of writing, 99% of lines are
 covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
 
-## 13. Decisions
+## 14. Decisions
 
 **Language and scope**
 
@@ -958,6 +1057,16 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
 * Transition functions are stored as boxed closures (`Box<dyn Fn>`) that own
   the previous stage, so ownership flows one way and no lifetimes or
   reference counting are needed in the automaton types.
+
+**Language operations**
+
+* Equivalence is checked on the product of the two lazy DFAs instead of
+  comparing minimised DFAs: the search stops at the first difference, it
+  only builds the states it needs, and breadth-first order gives the
+  shortest counterexample for free, which is what makes the answer useful
+  (for example as feedback on an exercise).
+* The exit status follows `grep` and `diff` (0 yes, 1 no, 2 error), so
+  scripts can use `--equiv` directly, e.g. in an autograder.
 
 **CLI**
 

@@ -1,9 +1,15 @@
 use crate::dfa::DFA;
 use crate::parser::Parser;
 use crate::scanner::Scanner;
+use crate::tokens::TokenType;
+use std::collections::BTreeSet;
 
 pub struct Regex {
     dfa: DFA,
+    /// The characters that appear in the regex. Any other character leads
+    /// straight to the dead state, so these are the only ones that matter
+    /// when exploring the automaton
+    alphabet: BTreeSet<u8>,
 }
 
 impl Regex {
@@ -14,7 +20,26 @@ impl Regex {
         let scanner = Scanner::new(regex.to_string());
         let mut parser = Parser::new(scanner);
         let nfa = parser.expr()?;
-        Ok(Regex { dfa: nfa.to_dfa() })
+        // The regex parsed, so every Char token is a character of the regex
+        let alphabet = Parser::new(Scanner::new(regex.to_string()))
+            .tokens()
+            .into_iter()
+            .filter(|token| token.type_ == TokenType::Char)
+            .map(|token| token.value)
+            .collect();
+        Ok(Regex {
+            dfa: nfa.to_dfa(),
+            alphabet,
+        })
+    }
+
+    /// The characters that appear in the regex
+    pub fn alphabet(&self) -> &BTreeSet<u8> {
+        &self.alphabet
+    }
+
+    pub(crate) fn dfa(&self) -> &DFA {
+        &self.dfa
     }
 
     /// Tries to recognize the input string against the DFA

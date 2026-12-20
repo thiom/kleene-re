@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Index of a DFA state in the cache
-type StateId = usize;
+pub type StateId = usize;
 
 /// Deterministic finite automaton
 /// https://en.wikipedia.org/wiki/Deterministic_finite_automaton
@@ -34,7 +34,7 @@ struct Cache {
 
 impl DFA {
     /// The start state is always the first state in the cache
-    const START: StateId = 0;
+    pub const START: StateId = 0;
 
     pub fn new(
         start_state: HashSet<i32>,
@@ -75,7 +75,7 @@ impl DFA {
     }
 
     /// The state reached from `state` with `character`, computed once and cached
-    fn next_state(&self, state: StateId, character: u8) -> StateId {
+    pub(crate) fn next_state(&self, state: StateId, character: u8) -> StateId {
         if let Some(&next) = self.cache.borrow().next.get(&(state, character)) {
             return next;
         }
@@ -88,7 +88,7 @@ impl DFA {
         next
     }
 
-    fn is_accepting(&self, state: StateId) -> bool {
+    pub(crate) fn is_accepting(&self, state: StateId) -> bool {
         self.cache.borrow().accepting[state]
     }
 

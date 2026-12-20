@@ -34,6 +34,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | Option | Meaning |
 | --- | --- |
 | `-t`, `--print_tokens` | Print the regex's tokens and exit (section 5) |
+| `-e`, `--equiv REGEX2` | Compare the languages of REGEX and REGEX2 and exit (section 6) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -188,7 +189,34 @@ Token(RightParen, ))
 Token(Star, *)
 ```
 
-## 6. Error messages
+## 6. Comparing two regexes
+
+`--equiv` checks whether two regexes describe the same language, without
+reading any strings:
+
+```
+$ kleene-re 'a*' --equiv 'a**'
+EQUIVALENT
+
+$ kleene-re 'ab|c' --equiv 'a(b|c)'
+NOT EQUIVALENT
+"c" is accepted by REGEX but not by REGEX2
+```
+
+If they differ, the program shows the **shortest** string that only one of
+them accepts (the first in ASCII order, if several strings of that length
+differ). The empty string is shown as `""`. The exit status tells the result
+to scripts: 0 equivalent, 1 not equivalent, 2 error.
+
+This is handy for checking an answer to an exercise against a reference
+solution: `kleene-re 'my answer' --equiv 'reference'` either confirms it or
+gives a string that shows the mistake.
+
+The check is exact. It can be slow for regexes whose automata are very
+large, such as "the 16th character from the end is `a`"
+(`(a|b)*a(a|b)(a|b)…`), which takes a couple of seconds.
+
+## 7. Error messages
 
 | Message | Cause |
 | --- | --- |
@@ -200,6 +228,7 @@ Token(Star, *)
 | `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
 | `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
+| `REGEX2: …` | Any of the regex errors above, in the regex given to `--equiv` |
 
 Positions count characters from 1. A parsing error also shows the regex
 with a `^` under the position (for a long regex, the part around it):
@@ -212,5 +241,6 @@ Parsing error at position 3: '*' has nothing to repeat
 ```
 
 All messages are printed to stderr, so stdout only ever contains answers
-(and, in a terminal, the prompts). After an error in the regex, the program
-exits with exit code 1; a bad test string only skips that string.
+(and, in a terminal, the prompts). After an error in a regex or in the
+options, the program exits with exit code 2; a bad test string only skips
+that string.

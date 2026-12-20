@@ -1,5 +1,6 @@
 mod ast;
 mod dfa;
+mod language;
 mod nfa;
 mod nfa_fragment;
 mod parser;
@@ -16,23 +17,35 @@ use std::io::{self, stdin, stdout, BufRead, IsTerminal, Write};
 
 type MyResult<T> = Result<T, Box<dyn Error>>;
 
+/// Exit status, following grep and diff: 0 = success (or equivalent),
+/// 1 = a negative answer (not equivalent), 2 = error
+const EXIT_OK: i32 = 0;
+const EXIT_NO: i32 = 1;
+const EXIT_ERROR: i32 = 2;
+
 #[derive(Debug)]
 pub struct Config {
     regex: String,
     print_tokens: bool,
+    /// The regex to compare REGEX with (--equiv)
+    equiv: Option<String>,
 }
 
 fn main() {
-    if let Err(e) = get_args().and_then(run) {
-        // The reader of our output has gone away (e.g. `| head -1`): there is
-        // nobody left to tell, so stop quietly like other command-line tools
-        if let Some(io_error) = e.downcast_ref::<io::Error>() {
-            if io_error.kind() == io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+    match get_args().and_then(run) {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            // The reader of our output has gone away (e.g. `| head -1`):
+            // there is nobody left to tell, so stop quietly like other
+            // command-line tools
+            if let Some(io_error) = e.downcast_ref::<io::Error>() {
+                if io_error.kind() == io::ErrorKind::BrokenPipe {
+                    std::process::exit(EXIT_OK);
+                }
             }
+            eprintln!("{}", e);
+            std::process::exit(EXIT_ERROR);
         }
-        eprintln!("{}", e);
-        std::process::exit(1);
     }
 }
 
@@ -54,32 +67,61 @@ fn get_args() -> MyResult<Config> {
                 .long("print_tokens")
                 .help("Prints the tokens of REGEX and exits"),
         )
+        .arg(
+            Arg::with_name("equiv")
+                .short("e")
+                .long("equiv")
+                .value_name("REGEX2")
+                .takes_value(true)
+                .allow_hyphen_values(true)
+                .conflicts_with("print_tokens")
+                .help(
+                    "Checks whether REGEX and REGEX2 describe the same language; if not, \
+                     prints the shortest string that only one of them accepts",
+                ),
+        )
         .after_help(
             "SYNTAX:\n    \
              ab     concatenation      a|b    union\n    \
              a*     zero or more a     (ab)   group\n    \
              ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
              The whole string must match. In a terminal, two empty lines in a row\n\
-             or Ctrl-D end the program; piped input is read to the end.\n\
+             or Ctrl-D end the program; piped input is read to the end.\n\n\
+             EXIT STATUS:\n    \
+             0  success; with --equiv: equivalent\n    \
+             1  with --equiv: not equivalent\n    \
+             2  error, e.g. a syntax error in a regex\n\n\
              More: docs/user_guide.md",
         )
-        .get_matches();
+        .get_matches_safe()
+        .unwrap_or_else(|e| {
+            // --help and --version are "errors" that clap prints to stdout
+            // and exits with 0; real argument errors exit with 2 like ours
+            if e.use_stderr() {
+                eprintln!("{}", e.message);
+                std::process::exit(EXIT_ERROR);
+            }
+            e.exit()
+        });
 
     Ok(Config {
         // Used exactly as given: the shell has already removed the quotes, and
         // spaces at the ends are part of the regex (e.g. an escaped `a\ `)
         regex: matches.value_of_lossy("regex").unwrap().to_string(),
         print_tokens: matches.is_present("print_tokens"),
+        equiv: matches
+            .value_of_lossy("equiv")
+            .map(|regex| regex.to_string()),
     })
 }
 
-/// Errors are returned, so main() prints them to stderr and exits with 1.
-/// Output goes through writeln!, which returns write errors (such as a
-/// closed pipe) instead of panicking like println!
-fn run(config: Config) -> MyResult<()> {
+/// Returns the exit status. Errors are returned, so main() prints them to
+/// stderr and exits with 2. Output goes through writeln!, which returns
+/// write errors (such as a closed pipe) instead of panicking like println!
+fn run(config: Config) -> MyResult<i32> {
     let mut out = stdout();
 
-    // Checked before both modes: tokens hold one byte, so non-ASCII
+    // Checked before every mode: tokens hold one byte, so non-ASCII
     // characters would be truncated by the token dump too
     if !config.regex.is_ascii() {
         return Err("Regular expression must contain valid ASCII characters only.".into());
@@ -90,10 +132,13 @@ fn run(config: Config) -> MyResult<()> {
         for token in parser.tokens() {
             writeln!(out, "{}", token)?;
         }
-        return Ok(());
+        return Ok(EXIT_OK);
     }
 
     let regex = Regex::new(&config.regex)?;
+    if let Some(other) = &config.equiv {
+        return compare(&regex, other, &mut out);
+    }
     let interactive = stdin().is_terminal();
     if interactive {
         writeln!(out, "Regex read successfully")?;
@@ -104,7 +149,39 @@ fn run(config: Config) -> MyResult<()> {
         &mut stdin().lock(),
         &mut out,
         interactive,
-    )
+    )?;
+    Ok(EXIT_OK)
+}
+
+/// --equiv: compares the languages of `regex` and `other`. Prints EQUIVALENT
+/// (exit status 0), or NOT EQUIVALENT and the shortest string that only one
+/// of them accepts (exit status 1)
+fn compare(regex: &Regex, other: &str, out: &mut impl Write) -> MyResult<i32> {
+    if !other.is_ascii() {
+        return Err("REGEX2: Regular expression must contain valid ASCII characters only.".into());
+    }
+    let other = Regex::new(other).map_err(|err| format!("REGEX2: {}", err))?;
+    match language::shortest_difference(regex, &other) {
+        None => {
+            writeln!(out, "EQUIVALENT")?;
+            Ok(EXIT_OK)
+        }
+        Some(difference) => {
+            let (accepts, rejects) = if difference.accepted_by_first {
+                ("REGEX", "REGEX2")
+            } else {
+                ("REGEX2", "REGEX")
+            };
+            writeln!(out, "NOT EQUIVALENT")?;
+            // {:?} quotes the string, so the empty string shows as ""
+            writeln!(
+                out,
+                "{:?} is accepted by {} but not by {}",
+                difference.string, accepts, rejects
+            )?;
+            Ok(EXIT_NO)
+        }
+    }
 }
 
 /// Reads strings from `input`, one per line, and writes ACCEPT or REJECT for

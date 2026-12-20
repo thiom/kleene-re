@@ -34,6 +34,15 @@ The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
 means `(ab)|c`. A string is accepted only if the **whole** string matches.
 Regexes and test strings must be ASCII.
 
+It can also compare two regexes as languages, and show the shortest string
+that tells them apart:
+
+```
+$ kleene-re 'ab|c' --equiv 'a(b|c)'
+NOT EQUIVALENT
+"c" is accepted by REGEX but not by REGEX2
+```
+
 The [user guide](./docs/user_guide.md) covers the syntax in detail, with
 examples and error messages.
 
@@ -67,6 +76,7 @@ You need [Rust and Cargo](https://www.rust-lang.org/tools/install).
 
 ```sh
 cargo run -- 'a(b|c)*'          # compile and run
+cargo run -- 'a*' --equiv 'a**'  # compare two regexes
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```
