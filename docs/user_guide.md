@@ -25,6 +25,7 @@ The following operators are supported
 So ```"(  )a"``` accepts " a" and ```"b(  )*"``` accepts "b", "b " and "b &nbsp; &nbsp; &nbsp;". 
 Spaces between characters are interpreted just as you'd expect, so ```"x y"``` accepts "x y", but not "xy".
 - Only ASCII characters are supported.
+- Parentheses can be nested at most 200 levels deep. The length of the regex is not limited.
 - If you want to include operator symbols as non-operators, you need to use backslash in front of them, e.g. 
 ```"\*\*\*"``` accepts the string "***". This may apply to some other special characters as well.
 

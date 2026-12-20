@@ -39,8 +39,8 @@ Computation* and Cooper & Torczon, *Engineering a Compiler*.
 | Language | Rust, edition 2021 | Course choice; enums and pattern matching suit ASTs well |
 | Build / packaging | Cargo (`Cargo.toml`, `Cargo.lock`) | Standard Rust tooling |
 | Argument parsing | `clap` 2 | `--help`, `--version` and flag parsing for free |
-| Random test data | `rand` 0.8 | Generates random strings in unit tests (only used under `#[cfg(test)]`) |
-| Tests | Built-in `cargo test`, unit tests inside each module | No extra framework needed |
+| Random test data | `rand` 0.8 (dev-dependency) | Generates random strings in unit tests; not linked into the program |
+| Tests | Built-in `cargo test`: unit tests inside each module, end-to-end tests with `assert_cmd` + `predicates` (dev-dependencies) | Unit tests need no framework; `assert_cmd` runs the real binary |
 | Coverage | `grcov` + LLVM source-based coverage (`gen_coverage.sh`) | HTML report of the engine modules |
 
 The engine itself uses only the standard library (`HashMap`, `HashSet`,
@@ -247,6 +247,8 @@ classDiagram
     class Parser {
         -scanner: Scanner
         -current_token: Token
+        -depth: usize
+        +MAX_DEPTH: usize = 200
         +new(scanner: Scanner) Parser
         +expr() Result~NFA~
         -subexpr() Result~Node~
@@ -263,8 +265,8 @@ classDiagram
         <<enumeration>>
         Empty
         Character(character: u8)
-        Union(left, right)
-        Concat(left, right)
+        Union(Vec~Node~)
+        Concat(Vec~Node~)
         Star(operand)
         +to_fragment(counter) NFAFragment
     }
@@ -279,7 +281,7 @@ classDiagram
         +accept_states: HashSet~i32~
         -transitions: HashMap
         +create_transition(from, character, to)
-        +union(other, start) NFAFragment
+        +union_all(alternatives, start) NFAFragment
         +concat(other) NFAFragment
         +star(start) NFAFragment
         -absorb(other) HashSet~i32~
@@ -505,22 +507,33 @@ sequenceDiagram
 ### 6.2 Grammar (`parser.rs`)
 
 The parser is a hand-written recursive-descent (LL(1)) parser with one token
-of look-ahead (`current_token`). Each non-terminal is one method:
+of look-ahead (`current_token`). Each non-terminal is one method; repetition
+in the grammar (`*`, `+`) is a `while` loop, so only parentheses make the
+parser recurse:
 
 ```
 <expr>    ->  <subexpr> EOF
-<subexpr> ->  <seq> '|' <subexpr> | <seq>
+<subexpr> ->  <seq> ( '|' <seq> )*
 <seq>     ->  <subseq> | ''
-<subseq>  ->  <star> <subseq> | <star>
+<subseq>  ->  <star>+
 <star>    ->  <factor> '*'*
 <factor>  ->  '(' <subexpr> ')' | CHAR
 ```
 
 * Precedence, from loosest to tightest: union `|`, concatenation, star `*`,
   grouping `( )`. This falls out of the nesting of the productions.
-* Union and concatenation are built **right-associatively**
-  (`a|b|c` → `Union(a, Union(b, c))`, `abc` → `Concat(a, Concat(b, c))`).
-  Both operators are associative, so the language is the same.
+* Union and concatenation collect all their operands into one **flat
+  node**: `a|b|c` → `Union([a, b, c])`, `abc` → `Concat([a, b, c])`. A
+  single operand is returned as it is, so `a` is just `Character(a)`.
+  The tree is therefore only as deep as the nesting of parentheses, however
+  long the regex is.
+* Parentheses may nest at most **200 levels** (`Parser::MAX_DEPTH`); one more
+  gives `Regular expression is nested too deeply (maximum 200 levels of
+  parentheses).` Parsing, building the NFA and dropping the AST all recurse
+  once per level. At 200 levels the worst shapes (`((…(a)*…)*)*`, nested
+  unions and concatenations) still fit a 1 MB stack in a debug build, which
+  is the smallest main-thread stack among common platforms (Windows); the
+  limit of 300 levels did not. macOS and Linux give the main thread 8 MB.
 * `<star>` accepts any number of `*` after a factor. Since `(x*)* = x*`, a run
   of stars becomes a single `Star` node, so `a***` builds the same NFA as `a*`.
   A `*` with nothing before it (`*a`, `(*)`, `a|*`) is still a syntax error.
@@ -533,14 +546,12 @@ of look-ahead (`current_token`). Each non-terminal is one method:
 %%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
 flowchart TB
     expr["expr()"] --> subexpr["subexpr()"]
-    subexpr --> seq["seq()"]
-    subexpr -- "look-ahead '|'" --> subexpr
+    subexpr -- "loop while '|'" --> seq["seq()"]
     seq -- "look-ahead '(' or CHAR" --> subseq["subseq()"]
     seq -- "otherwise" --> eps["ε<br/>Node::Empty"]
-    subseq --> star["star()"]
-    subseq -- "look-ahead '(' or CHAR" --> subseq
+    subseq -- "loop while '(' or CHAR" --> star["star()"]
     star --> factor["factor()"]
-    factor -- "'('" --> subexpr
+    factor -- "'(' (depth + 1, at most 200)" --> subexpr
 
     classDef fn fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
     classDef leaf fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
@@ -554,8 +565,8 @@ flowchart TB
 pub enum Node {
     Empty,                         // ε, the empty string
     Character { character: u8 },
-    Union  { left: Box<Node>, right: Box<Node> },
-    Concat { left: Box<Node>, right: Box<Node> },
+    Union(Vec<Node>),              // two or more alternatives
+    Concat(Vec<Node>),             // two or more items
     Star   { operand: Box<Node> },
 }
 ```
@@ -598,12 +609,13 @@ ordinary character.
 ## 7. NFA construction (Thompson)
 
 `Parser::expr()` calls `node.to_fragment(&mut Counter)` on the root, which
-recurses post-order over the tree. Each call returns an `NFAFragment` with a
+works post-order over the tree: it recurses into `Star` operands and
+parenthesised groups, and loops over the operands of a `Union` or `Concat`. Each call returns an `NFAFragment` with a
 start state, a **set** of accept states and the transition table built so far.
 States are plain `i32` labels handed out by `Counter::new_state()`, starting
 from 2 (the counter starts at 1 and increments before returning).
 
-The three operators are methods on `NFAFragment` (`union`, `concat`,
+The three operators are methods on `NFAFragment` (`union_all`, `concat`,
 `star`) that **consume** their operands. Nothing is cloned: combining two
 fragments moves the smaller transition table into the larger one
 (`absorb`), and the new ε-edges are added in place (`connect_accepts_to`).
@@ -616,8 +628,8 @@ keys never collide.
 | --- | --- | --- | --- | --- |
 | `Empty` | `s` | — | `s` | `{s}` |
 | `Character(c)` | `l`, `r` | `l –c→ r` | `l` | `{r}` |
-| `Union(L, R)` | `s` | `s –ε→ L.start`, `s –ε→ R.start` | `s` | `L.accept ∪ R.accept` |
-| `Concat(L, R)` | — | `f –ε→ R.start` for each `f ∈ L.accept` | `L.start` | `R.accept` |
+| `Union([A₁ … Aₖ])` | `s` | `s –ε→ Aᵢ.start` for each alternative | `s` | `A₁.accept ∪ … ∪ Aₖ.accept` |
+| `Concat([A₁ … Aₖ])` | — | `f –ε→ Aᵢ₊₁.start` for each `f ∈ Aᵢ.accept`, folded left to right | `A₁.start` | `Aₖ.accept` |
 | `Star(X)` | `s` | `s –ε→ X.start`, `f –ε→ X.start` for each `f ∈ X.accept` | `s` | `X.accept ∪ {s}` |
 
 ```mermaid
@@ -773,6 +785,7 @@ states and transitions that are correct for every input.
 | No regex argument, unknown flag | clap | Usage message on stderr, exit code 1 |
 | Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only. Try again`, exit code 0 |
 | Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error. Check the syntax of the regular expression.`, exit code 0 |
+| More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).`, exit code 0 |
 | Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 0 |
 | Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again`; the loop continues with the next string |
 | Read error on stdin | `main.rs` | Panic `Did not enter a correct string` |
@@ -788,7 +801,7 @@ Let *m* be the length of the regex and *n* the length of an input string.
 
 | Phase | Cost | Note |
 | --- | --- | --- |
-| Scanning, parsing | O(m) | One pass, one token of look-ahead; recursion depth grows with nesting and with the length of concatenations |
+| Scanning, parsing | O(m) | One pass, one token of look-ahead; recursion depth is the nesting of parentheses (at most 200), not the length |
 | NFA construction | O(m) states, O(m log m) time | At most 2 states per character and 1 per `\|`/`*`; combining fragments moves the smaller table into the larger one (section 7) |
 | DFA construction | O(m) | Only the start closure |
 | Matching one string | O(n) once the cache is warm; O(n · m log m) worst case | A cached step is one hash lookup. A cache miss looks up each NFA state in the set (at most m), takes the ε-closure in O(m) and builds the O(m log m) `BTreeSet` key. Each `(state, byte)` pair misses only once for the lifetime of the `Regex`, so there are at most n misses per string |
@@ -824,29 +837,24 @@ strings (18,000 cases).
 * The DFA cache has no size limit (section 10). In an interactive session
   it stays small, but a long-running program feeding many very different
   strings to one `Regex` would keep every state it ever reached.
-* **Deep regexes overflow the stack.** Parsing, the AST and
-  `to_fragment` are all recursive, and a concatenation nests one level per
-  character. A release build on the 8 MB main thread handles a 16,000-character
-  concatenation but aborts at 32,000; test threads (2 MB) and debug builds
-  give up sooner.
-* `rand` is listed under `[dependencies]` although only the tests use it
-  (cargo warns about it).
+* Parentheses can nest at most 200 levels (section 6.2). The length of the
+  regex is not limited: a 1,000,000-character concatenation compiles.
 
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (55 tests), and end-to-end tests in
+`#[cfg(test)] mod tests` blocks (59 tests), and end-to-end tests in
 `tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
 | --- | --- |
 | `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
-| `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; token printing |
+| `parser.rs` | Each grammar method returns the right `Node` variant (flat `Union`/`Concat`), including `Empty` for an empty sequence and a single `Star` for repeated stars; `eat`/`advance`; `expr` produces an NFA; token printing |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start state and accept states |
-| `nfa_fragment.rs` | `union`, `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
+| `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
 | `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
@@ -876,7 +884,11 @@ tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
   each stage in its own module, so each stage can be tested on its own.
 * A hand-written recursive-descent parser instead of a parser generator or
   the shunting-yard algorithm: one method per grammar rule makes the code
-  read like the grammar.
+  read like the grammar. Repetition is parsed with loops into flat
+  `Union`/`Concat` nodes, so only nesting uses the stack, and nesting has a
+  fixed limit with a clear error instead of a crash. A fully iterative
+  parser would remove the limit too, but no realistic regex comes close to
+  200 levels.
 * `Regex` is a small facade, so `main.rs` does not need to know about
   automata.
 

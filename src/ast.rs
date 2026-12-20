@@ -1,5 +1,12 @@
 use crate::nfa_fragment::NFAFragment;
 
+/// Abstract syntax tree (AST) nodes.
+///
+/// Union and concatenation hold all their operands in one list instead of a
+/// chain of binary nodes, so a long regex such as `abc...` or `a|b|c|...`
+/// gives a flat tree. Only parentheses nest, and the parser limits how deep
+/// (`Parser::MAX_DEPTH`), so walking or dropping the tree cannot overflow the
+/// stack.
 #[derive(Debug)]
 pub enum Node {
     /// The empty string (epsilon), e.g. `()` or the empty side of `a|`
@@ -7,20 +14,15 @@ pub enum Node {
     Character {
         character: u8,
     },
-    Union {
-        left: Box<Node>,
-        right: Box<Node>,
-    },
-    Concat {
-        left: Box<Node>,
-        right: Box<Node>,
-    },
+    /// '|' operator with two or more alternatives
+    Union(Vec<Node>),
+    /// Concatenation of two or more items, such as 'abc'
+    Concat(Vec<Node>),
     Star {
         operand: Box<Node>,
     },
 }
 
-/// Abstract syntax tree (AST) nodes
 impl Node {
     pub fn empty() -> Self {
         Node::Empty
@@ -30,19 +32,21 @@ impl Node {
         Node::Character { character }
     }
 
-    /// '|' operator in regex
-    pub fn union(left: Node, right: Node) -> Self {
-        Node::Union {
-            left: Box::new(left),
-            right: Box::new(right),
+    /// '|' operator in regex; a single alternative is returned as it is
+    pub fn union(mut alternatives: Vec<Node>) -> Self {
+        if alternatives.len() == 1 {
+            alternatives.pop().unwrap()
+        } else {
+            Node::Union(alternatives)
         }
     }
 
-    /// contatenation in regex, such as 'aa'
-    pub fn concat(left: Node, right: Node) -> Self {
-        Node::Concat {
-            left: Box::new(left),
-            right: Box::new(right),
+    /// Concatenation in regex; a single item is returned as it is
+    pub fn concat(mut items: Vec<Node>) -> Self {
+        if items.len() == 1 {
+            items.pop().unwrap()
+        } else {
+            Node::Concat(items)
         }
     }
 
@@ -53,7 +57,9 @@ impl Node {
         }
     }
 
-    /// Recursively converts the AST into NFA fragments
+    /// Converts the AST into NFA fragments. Recursion only goes as deep as
+    /// the nesting of the tree; the operands of a union or concatenation
+    /// are handled in a loop.
     pub fn to_fragment(self, counter: &mut Counter) -> NFAFragment {
         match self {
             // A single state that is both the start and an accept state:
@@ -73,17 +79,23 @@ impl Node {
 
             // The operands are built first and the new start state is
             // numbered after them
-            Node::Union { left, right } => {
-                let lhs = left.to_fragment(counter);
-                let rhs = right.to_fragment(counter);
+            Node::Union(alternatives) => {
+                let fragments: Vec<NFAFragment> = alternatives
+                    .into_iter()
+                    .map(|node| node.to_fragment(counter))
+                    .collect();
                 let start = counter.new_state();
-                lhs.union(rhs, start)
+                NFAFragment::union_all(fragments, start)
             }
 
-            Node::Concat { left, right } => {
-                let lhs = left.to_fragment(counter);
-                let rhs = right.to_fragment(counter);
-                lhs.concat(rhs)
+            Node::Concat(items) => {
+                let mut items = items.into_iter();
+                let first = items.next().expect("a concatenation has items");
+                let mut fragment = first.to_fragment(counter);
+                for item in items {
+                    fragment = fragment.concat(item.to_fragment(counter));
+                }
+                fragment
             }
 
             Node::Star { operand } => {

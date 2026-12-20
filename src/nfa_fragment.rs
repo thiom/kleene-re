@@ -35,18 +35,24 @@ impl NFAFragment {
             .insert(to);
     }
 
-    /// '|' operator in the regex: a new start state `start` with ε-transitions
-    /// to both operands; the accept states of both operands accept
-    pub fn union(mut self, other: NFAFragment, start: i32) -> Self {
-        let (left_start, right_start) = (self.start_state, other.start_state);
-        let other_accepts = self.absorb(other);
-        let own_accepts = std::mem::take(&mut self.accept_states);
-        self.accept_states = merge_sets(own_accepts, other_accepts);
-
-        self.create_transition(start, None, left_start);
-        self.create_transition(start, None, right_start);
-        self.start_state = start;
-        self
+    /// '|' operator in the regex: a new start state `start` with an
+    /// ε-transition to each alternative; the accept states of all
+    /// alternatives accept
+    pub fn union_all(alternatives: Vec<NFAFragment>, start: i32) -> Self {
+        let mut alternatives = alternatives.into_iter();
+        let mut result = alternatives
+            .next()
+            .expect("a union has at least one alternative");
+        result.create_transition(start, None, result.start_state);
+        for other in alternatives {
+            let other_start = other.start_state;
+            let other_accepts = result.absorb(other);
+            let own_accepts = std::mem::take(&mut result.accept_states);
+            result.accept_states = merge_sets(own_accepts, other_accepts);
+            result.create_transition(start, None, other_start);
+        }
+        result.start_state = start;
+        result
     }
 
     /// Concatenation in the regex: ε-transitions from the accept states of
@@ -148,12 +154,25 @@ mod tests {
 
     #[test]
     fn union() {
-        let fragment = character(2, b'a', 3).union(character(4, b'b', 5), 6);
+        let fragment =
+            NFAFragment::union_all(vec![character(2, b'a', 3), character(4, b'b', 5)], 6);
         assert_eq!(fragment.start_state, 6);
         assert_eq!(fragment.accept_states, set(&[3, 5]));
         assert_eq!(targets(&fragment, 6, None), set(&[2, 4]));
         assert_eq!(targets(&fragment, 2, Some(b'a')), set(&[3]));
         assert_eq!(targets(&fragment, 4, Some(b'b')), set(&[5]));
+    }
+
+    #[test]
+    fn union_of_many() {
+        let alternatives = (0..5)
+            .map(|i| character(2 * i + 2, b'a' + i as u8, 2 * i + 3))
+            .collect();
+        let fragment = NFAFragment::union_all(alternatives, 100);
+        assert_eq!(fragment.start_state, 100);
+        assert_eq!(fragment.accept_states, set(&[3, 5, 7, 9, 11]));
+        assert_eq!(targets(&fragment, 100, None), set(&[2, 4, 6, 8, 10]));
+        assert_eq!(targets(&fragment, 10, Some(b'e')), set(&[11]));
     }
 
     #[test]

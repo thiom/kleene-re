@@ -32,6 +32,7 @@ impl Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::Parser;
     use rand::Rng;
 
     #[test]
@@ -175,6 +176,58 @@ mod tests {
             &[&"d".repeat(100), &"abcd".repeat(100)],
             &[&"d".repeat(99), "e"],
         );
+    }
+
+    /// Regexes nested `depth` levels deep in the shapes that use the most
+    /// stack: plain groups, stars, unions and concatenations
+    fn nested(depth: usize) -> Vec<(String, String)> {
+        let groups = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        let mut stars = "a".to_string();
+        let mut unions = "a".to_string();
+        let mut concats = "a".to_string();
+        for _ in 0..depth {
+            stars = format!("({})*", stars);
+            unions = format!("(b|{})", unions);
+            concats = format!("(a{})", concats);
+        }
+        vec![
+            (groups, "a".to_string()),
+            (stars, "aaa".to_string()),
+            (unions, "a".to_string()),
+            (concats, "a".repeat(depth + 1)),
+        ]
+    }
+
+    #[test]
+    fn nesting_at_the_limit_works() {
+        // MAX_DEPTH is chosen to fit a 1 MB stack in a debug build (the
+        // Windows main thread); test threads have 2 MB, macOS/Linux main 8 MB
+        for (regex, input) in nested(Parser::MAX_DEPTH) {
+            let dfa = Regex::new(regex.clone()).unwrap();
+            assert!(dfa.matches(input).unwrap(), "{}", &regex[..20]);
+            assert!(!dfa.matches("c".to_string()).unwrap());
+        }
+    }
+
+    #[test]
+    fn nesting_over_the_limit_is_an_error() {
+        for (regex, _) in nested(Parser::MAX_DEPTH + 1) {
+            let err = Regex::new(regex).err().unwrap();
+            assert!(err.contains("nested too deeply"), "{}", err);
+        }
+    }
+
+    #[test]
+    fn long_flat_regexes() {
+        // A concatenation or union does not nest, so length is not limited
+        let word = "ab".repeat(10_000);
+        check(&word, &[&word], &[&word[1..], "ab"]);
+        let letters: Vec<String> = "abcdefghijklmnopqrstuvwxyz"
+            .repeat(800)
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        check(&letters.join("|"), &["a", "z"], &["", "ab", "A"]);
     }
 
     #[test]

@@ -7,6 +7,8 @@ use crate::tokens::{Token, TokenType};
 pub struct Parser {
     scanner: Scanner,
     current_token: Token,
+    /// How many parentheses are open at the current token
+    depth: usize,
 }
 
 /// Parses the regular expression by asking tokens from the scanner one by one
@@ -16,17 +18,25 @@ pub struct Parser {
 /// Corresponds to the following context-free grammar (CFG)
 ///
 /// <expr>    ->  <subexpr> EOF
-/// <subexpr> ->  <seq> '|' <subexpr> | <seq>
+/// <subexpr> ->  <seq> ( '|' <seq> )*
 /// <seq>     ->  <subseq> | ''
-/// <subseq>  ->  <star> <subseq> | <star>
+/// <subseq>  ->  <star>+
 /// <star>    ->  <factor> '*'*
 /// <factor>  ->  '(' <subexpr> ')' | ASCII_CHAR
+///
+/// Repetition (`*`, `+` above) is parsed with loops, so only parentheses make
+/// the parser recurse. Their nesting is limited to `MAX_DEPTH` levels to keep
+/// the parser and the AST within the stack.
 
 impl Parser {
+    /// Maximum nesting of parentheses
+    pub const MAX_DEPTH: usize = 200;
+
     pub fn new(scanner: Scanner) -> Self {
         let mut parser = Parser {
             scanner,
             current_token: Token::new(TokenType::NoOp, 0x00),
+            depth: 0,
         };
         parser.advance();
         parser
@@ -66,9 +76,17 @@ impl Parser {
     fn factor(&mut self) -> Result<Node, String> {
         match self.current_token.type_ {
             TokenType::LeftParen => {
+                if self.depth == Parser::MAX_DEPTH {
+                    return Err(format!(
+                        "Regular expression is nested too deeply (maximum {} levels of parentheses).",
+                        Parser::MAX_DEPTH
+                    ));
+                }
+                self.depth += 1;
                 self.eat(TokenType::LeftParen)?;
                 let node = self.subexpr()?;
                 self.eat(TokenType::RightParen)?;
+                self.depth -= 1;
                 Ok(node)
             }
             _ => {
@@ -106,14 +124,16 @@ impl Parser {
     }
 
     /// Corresponds to the production:
-    /// <subseq> -><star> <subseq> | <star>
+    /// <subseq> -> <star>+
     fn subseq(&mut self) -> Result<Node, String> {
-        let node = self.star()?;
-        match self.current_token.type_ {
-            TokenType::LeftParen => Ok(Node::concat(node, self.subseq()?)),
-            TokenType::Char => Ok(Node::concat(node, self.subseq()?)),
-            _ => Ok(node),
+        let mut items = vec![self.star()?];
+        while matches!(
+            self.current_token.type_,
+            TokenType::LeftParen | TokenType::Char
+        ) {
+            items.push(self.star()?);
         }
+        Ok(Node::concat(items))
     }
 
     /// Corresponds to the production:
@@ -127,17 +147,15 @@ impl Parser {
         Ok(fragment.to_nfa())
     }
 
-    /// Corresponds to the producion:
-    /// <subexpr> -> <seq> '|' <subexpr> | <seq>
+    /// Corresponds to the production:
+    /// <subexpr> -> <seq> ( '|' <seq> )*
     fn subexpr(&mut self) -> Result<Node, String> {
-        let node = self.seq()?;
-        match self.current_token.type_ {
-            TokenType::Union => {
-                self.eat(TokenType::Union)?;
-                Ok(Node::union(node, self.subexpr()?))
-            }
-            _ => Ok(node),
+        let mut alternatives = vec![self.seq()?];
+        while self.current_token.type_ == TokenType::Union {
+            self.eat(TokenType::Union)?;
+            alternatives.push(self.seq()?);
         }
+        Ok(Node::union(alternatives))
     }
 }
 
@@ -167,7 +185,7 @@ mod tests {
         //parser.eat(TokenType::Union);
         let node = parser.subexpr().unwrap();
         match node {
-            Node::Union { left: _, right: _ } => assert!(true),
+            Node::Union(_) => assert!(true),
             _ => assert!(false),
         }
     }
@@ -179,7 +197,7 @@ mod tests {
         let mut parser = Parser::new(scanner);
         let node = parser.subseq().unwrap();
         match node {
-            Node::Concat { left: _, right: _ } => assert!(true),
+            Node::Concat(_) => assert!(true),
             _ => assert!(false),
         }
     }
