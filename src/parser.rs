@@ -1,5 +1,5 @@
 use crate::ast::{Counter, Node, MAX_SIZE};
-use crate::charset::ALL;
+use crate::charset::CharSet;
 use crate::nfa::NFA;
 use crate::nfa_fragment::NFAFragment;
 use crate::scanner::Scanner;
@@ -14,8 +14,6 @@ pub struct Parser {
     /// Positions of the parentheses that are open at the current token;
     /// its length is the nesting depth
     open_parens: Vec<usize>,
-    /// Match anywhere inside a string (-S): the regex r stands for Σ*rΣ*
-    search: bool,
 }
 
 /// Parses the regular expression by asking tokens from the scanner one by one
@@ -49,20 +47,12 @@ impl Parser {
     pub fn new(scanner: Scanner) -> Self {
         let mut parser = Parser {
             scanner,
-            current_token: Token::new(TokenType::NoOp, 0x00),
+            current_token: Token::new(TokenType::NoOp, '\0'),
             current_position: 1,
             open_parens: Vec::new(),
-            search: false,
         };
         parser.advance();
         parser
-    }
-
-    /// With `search`, the regex r is built as `.*r.*`: a string is in the
-    /// language if some part of it matches r
-    pub fn searching(mut self, search: bool) -> Self {
-        self.search = search;
-        self
     }
 
     /// Reads the rest of the regex and returns its tokens (for `-t`)
@@ -96,14 +86,14 @@ impl Parser {
     /// a `*` with nothing before it, a `)`, a trailing `\` (`Invalid`) or the
     /// end of the regex while a `(` is still open.
     fn syntax_error(&self) -> String {
-        let (position, cause) = match self.current_token.type_ {
+        let (position, cause) = match &self.current_token.type_ {
             TokenType::Star | TokenType::Plus | TokenType::Question | TokenType::Repeat { .. } => (
                 self.current_position,
                 format!("'{}' has nothing to repeat", self.scanner.token_text()),
             ),
             TokenType::RightParen => (self.current_position, "')' has no matching '('".to_string()),
             TokenType::Invalid => match self.scanner.error() {
-                Some((position, cause)) => (*position, cause.clone()),
+                Some((position, cause)) => (*position, cause.to_string()),
                 None => (self.current_position, "invalid character".to_string()),
             },
             TokenType::EOF => match self.open_parens.last() {
@@ -126,7 +116,7 @@ impl Parser {
     /// Corresponds to the production:
     /// <factor> -> '(' <subexpr> ')' | ASCII_CHAR
     fn factor(&mut self) -> Result<Node, String> {
-        match self.current_token.type_ {
+        match &self.current_token.type_ {
             TokenType::LeftParen => {
                 if self.open_parens.len() == Parser::MAX_DEPTH {
                     return Err(format!(
@@ -143,11 +133,12 @@ impl Parser {
             }
             TokenType::Dot => {
                 self.advance();
-                Ok(Node::Class(ALL))
+                Ok(Node::Class(CharSet::all(self.scanner.options().alphabet)))
             }
-            TokenType::Class(set) => {
+            TokenType::Class(set, _) => {
+                let node = Node::Class(set.clone());
                 self.advance();
-                Ok(Node::Class(set))
+                Ok(node)
             }
             _ => {
                 let node = Node::character(self.current_token.value);
@@ -168,7 +159,7 @@ impl Parser {
         let mut node = self.factor()?;
         let mut last_was_star = false;
         loop {
-            let (min, max) = match self.current_token.type_ {
+            let (min, max) = match self.current_token.type_.clone() {
                 TokenType::Star => {
                     if !last_was_star {
                         node = Node::star(node);
@@ -201,7 +192,7 @@ impl Parser {
     /// <seq> -> <subseq> | ''
     fn seq(&mut self) -> Result<Node, String> {
         match self.current_token.type_ {
-            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(_) => {
+            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(..) => {
                 self.subseq()
             }
             _ => Ok(Node::empty()),
@@ -214,7 +205,7 @@ impl Parser {
         let mut items = vec![self.star()?];
         while matches!(
             self.current_token.type_,
-            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(_)
+            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(..)
         ) {
             items.push(self.star()?);
         }
@@ -232,8 +223,9 @@ impl Parser {
     pub fn fragment(&mut self) -> Result<NFAFragment, String> {
         let mut node = self.subexpr()?;
         self.eat(TokenType::EOF)?;
-        if self.search {
-            let anything = || Node::star(Node::Class(ALL));
+        let options = self.scanner.options();
+        if options.search {
+            let anything = || Node::star(Node::Class(CharSet::all(options.alphabet)));
             node = Node::concat(vec![anything(), node, anything()]);
         }
 
@@ -258,15 +250,17 @@ impl Parser {
 /// position, with `...` where it was cut.
 fn pointer(text: &str, position: usize) -> String {
     const CONTEXT: usize = 30;
-    let index = position - 1; // may be text.len(), one past the end
+    // Positions count characters, not bytes
+    let chars: Vec<char> = text.chars().collect();
+    let index = position - 1; // may be chars.len(), one past the end
     let start = index.saturating_sub(CONTEXT);
-    let end = (index + CONTEXT).min(text.len());
+    let end = (index + CONTEXT).min(chars.len());
     let prefix = if start > 0 { "..." } else { "" };
-    let suffix = if end < text.len() { "..." } else { "" };
+    let suffix = if end < chars.len() { "..." } else { "" };
     format!(
         "  {}{}{}\n  {}^",
         prefix,
-        &text[start..end],
+        chars[start..end].iter().collect::<String>(),
         suffix,
         " ".repeat(prefix.len() + index - start)
     )
@@ -300,8 +294,8 @@ mod tests {
             Node::Union(alternatives) => assert!(matches!(
                 alternatives.as_slice(),
                 [
-                    Node::Character { character: b'b' },
-                    Node::Character { character: b'c' }
+                    Node::Character { character: 'b' },
+                    Node::Character { character: 'c' }
                 ]
             )),
             other => panic!("expected a union, got {:?}", other),
@@ -318,8 +312,8 @@ mod tests {
             Node::Concat(items) => assert!(matches!(
                 items.as_slice(),
                 [
-                    Node::Character { character: b'a' },
-                    Node::Character { character: b'b' }
+                    Node::Character { character: 'a' },
+                    Node::Character { character: 'b' }
                 ]
             )),
             other => panic!("expected a concatenation, got {:?}", other),
@@ -333,7 +327,7 @@ mod tests {
         let mut parser = Parser::new(scanner);
         let node = parser.seq().unwrap();
         assert!(
-            matches!(node, Node::Character { character: b'a' }),
+            matches!(node, Node::Character { character: 'a' }),
             "{:?}",
             node
         );
@@ -357,7 +351,7 @@ mod tests {
         let node = parser.star().unwrap();
         match node {
             Node::Star { operand } => {
-                assert!(matches!(*operand, Node::Character { character: b'c' }))
+                assert!(matches!(*operand, Node::Character { character: 'c' }))
             }
             other => panic!("expected a star, got {:?}", other),
         }
@@ -371,7 +365,7 @@ mod tests {
             let node = parser.star().unwrap();
             match node {
                 Node::Star { operand } => {
-                    assert!(matches!(*operand, Node::Character { character: b'c' }))
+                    assert!(matches!(*operand, Node::Character { character: 'c' }))
                 }
                 _ => panic!("{} should parse to Star(Character)", regex),
             }
@@ -386,7 +380,7 @@ mod tests {
         let mut parser = Parser::new(scanner);
         let node = parser.factor().unwrap();
         assert!(
-            matches!(node, Node::Character { character: b'a' }),
+            matches!(node, Node::Character { character: 'a' }),
             "{:?}",
             node
         );
@@ -398,7 +392,7 @@ mod tests {
     fn tokens() {
         let scanner = Scanner::new("a(b|c)*".to_string());
         let mut parser = Parser::new(scanner);
-        let types: Vec<TokenType> = parser.tokens().iter().map(|t| t.type_).collect();
+        let types: Vec<TokenType> = parser.tokens().into_iter().map(|t| t.type_).collect();
         assert_eq!(
             types,
             [

@@ -1,15 +1,17 @@
 //! Drawing the automata of a regex (`--graph`): Graphviz DOT or Mermaid
 
 use crate::automaton::Automaton;
+use crate::charset::CharSet;
+use crate::options::Options;
 use crate::parser::Parser;
-use crate::scanner::{Scanner, Syntax};
+use crate::scanner::Scanner;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-/// What an edge is labelled with. The order is the order in labels
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// What an edge is labelled with
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Symbol {
     Epsilon,
-    Char(u8),
+    Chars(CharSet),
     /// Every character without a column of its own in the DFA
     Other,
 }
@@ -27,21 +29,19 @@ pub struct Graph {
 
 /// The ε-NFA from Thompson's construction (section 7 of architecture.md),
 /// with states renumbered 0.. in breadth-first order from the start
-pub fn nfa_graph(regex: &str, syntax: Syntax, search: bool) -> Result<Graph, String> {
-    let fragment = Parser::new(Scanner::with_syntax(regex.to_string(), syntax))
-        .searching(search)
-        .fragment()?;
+pub fn nfa_graph(regex: &str, options: Options) -> Result<Graph, String> {
+    let fragment = Parser::new(Scanner::with_options(regex.to_string(), options)).fragment()?;
     let edges = fragment.edges();
 
     // Renumber breadth-first from the start, following edges in order
-    let mut outgoing: BTreeMap<i32, Vec<(Option<u8>, i32)>> = BTreeMap::new();
-    for &(from, symbol, to) in &edges {
-        outgoing.entry(from).or_default().push((symbol, to));
+    let mut outgoing: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+    for (from, _, to) in &edges {
+        outgoing.entry(*from).or_default().push(*to);
     }
     let mut number: HashMap<i32, usize> = HashMap::from([(fragment.start_state, 0)]);
     let mut queue = VecDeque::from([fragment.start_state]);
     while let Some(state) = queue.pop_front() {
-        for &(_, to) in outgoing.get(&state).into_iter().flatten() {
+        for &to in outgoing.get(&state).into_iter().flatten() {
             if !number.contains_key(&to) {
                 number.insert(to, number.len());
                 queue.push_back(to);
@@ -54,8 +54,11 @@ pub fn nfa_graph(regex: &str, syntax: Syntax, search: bool) -> Result<Graph, Str
     }
     let edges = edges
         .into_iter()
-        .map(|(from, symbol, to)| {
-            let symbol = symbol.map_or(Symbol::Epsilon, Symbol::Char);
+        .map(|(from, characters, to)| {
+            let symbol = match characters {
+                None => Symbol::Epsilon,
+                Some(set) => Symbol::Chars(set),
+            };
             (number[&from], symbol, number[&to])
         })
         .collect();
@@ -80,6 +83,7 @@ pub fn dfa_graph(automaton: &Automaton) -> Graph {
             count += 1;
         }
     }
+    let other_column = automaton.other.then(|| automaton.columns.len() - 1);
     let mut accepting = vec![false; count];
     let mut edges = Vec::new();
     for (state, row) in automaton.transitions.iter().enumerate() {
@@ -87,9 +91,10 @@ pub fn dfa_graph(automaton: &Automaton) -> Graph {
         accepting[from] = automaton.accepting[state];
         for (column, &target) in row.iter().enumerate() {
             if let Some(to) = number[target] {
-                let symbol = match automaton.symbols.get(column) {
-                    Some(&character) => Symbol::Char(character),
-                    None => Symbol::Other,
+                let symbol = if Some(column) == other_column {
+                    Symbol::Other
+                } else {
+                    Symbol::Chars(automaton.columns[column].clone())
                 };
                 edges.push((from, symbol, to));
             }
@@ -114,35 +119,26 @@ fn grouped(edges: Vec<(usize, Symbol, usize)>) -> Vec<(usize, usize, String)> {
         .collect()
 }
 
-/// "ε" for ε-transitions, then the characters in ASCII order separated by
-/// spaces (runs of three or more consecutive characters become "a-z"), then
-/// "other" for every character without a column of its own
-fn label(mut symbols: Vec<Symbol>) -> String {
-    symbols.sort();
-    symbols.dedup();
+/// "ε" for ε-transitions, then the characters in code point order separated
+/// by spaces (runs of three or more consecutive characters become "a-z"),
+/// then "other" for every character without a column of its own
+fn label(symbols: Vec<Symbol>) -> String {
     let mut parts = Vec::new();
     if symbols.contains(&Symbol::Epsilon) {
         parts.push("ε".to_string());
     }
-    let bytes: Vec<u8> = symbols
+    let characters = symbols
         .iter()
-        .filter_map(|symbol| match symbol {
-            Symbol::Char(byte) => Some(*byte),
-            _ => None,
-        })
-        .collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        let mut end = i;
-        while end + 1 < bytes.len() && bytes[end + 1] == bytes[end] + 1 {
-            end += 1;
-        }
-        if end - i >= 2 {
-            parts.push(format!("{}-{}", shown(bytes[i]), shown(bytes[end])));
-            i = end + 1;
+        .fold(CharSet::empty(), |set, symbol| match symbol {
+            Symbol::Chars(more) => set.union(more),
+            _ => set,
+        });
+    for (first, last) in characters.ranges() {
+        let run: Vec<char> = CharSet::range(first, last).chars().take(3).collect();
+        if run.len() >= 3 {
+            parts.push(format!("{}-{}", shown(first), shown(last)));
         } else {
-            parts.push(shown(bytes[i]));
-            i += 1;
+            parts.extend(run.into_iter().map(shown));
         }
     }
     if symbols.contains(&Symbol::Other) {
@@ -153,14 +149,15 @@ fn label(mut symbols: Vec<Symbol>) -> String {
 
 /// A character as it is shown in a label: a space as ␣, control characters
 /// as escapes, everything else as it is
-fn shown(byte: u8) -> String {
-    match byte {
-        b' ' => "␣".to_string(),
-        b'\t' => "\\t".to_string(),
-        b'\n' => "\\n".to_string(),
-        b'\r' => "\\r".to_string(),
-        0x21..=0x7e => (byte as char).to_string(),
-        _ => format!("\\x{:02x}", byte),
+fn shown(c: char) -> String {
+    match c {
+        ' ' => "␣".to_string(),
+        '\t' => "\\t".to_string(),
+        '\n' => "\\n".to_string(),
+        '\r' => "\\r".to_string(),
+        _ if c.is_ascii_control() => format!("\\x{:02x}", c as u32),
+        _ if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+        _ => c.to_string(),
     }
 }
 
@@ -238,7 +235,7 @@ mod tests {
     fn nfa_of_a_concatenation() {
         // a: 0 -a-> 1, then ε to b's start 2, 2 -b-> 3
         assert_eq!(
-            nfa_graph("ab", Syntax::Classic, false).unwrap(),
+            nfa_graph("ab", Options::default()).unwrap(),
             Graph {
                 states: 4,
                 accepting: vec![false, false, false, true],
@@ -251,7 +248,7 @@ mod tests {
     fn nfa_of_a_star() {
         // new accepting start 0 -ε-> a's start 1, 1 -a-> 2, 2 -ε-> 1
         assert_eq!(
-            nfa_graph("a*", Syntax::Classic, false).unwrap(),
+            nfa_graph("a*", Options::default()).unwrap(),
             Graph {
                 states: 3,
                 accepting: vec![true, false, true],
@@ -262,7 +259,7 @@ mod tests {
 
     #[test]
     fn nfa_of_a_syntax_error() {
-        assert!(nfa_graph("(a", Syntax::Classic, false)
+        assert!(nfa_graph("(a", Options::default())
             .unwrap_err()
             .contains("never closed"));
     }
@@ -314,26 +311,33 @@ mod tests {
 
     #[test]
     fn labels() {
-        let chars = |bytes: &[u8]| bytes.iter().map(|&b| Symbol::Char(b)).collect::<Vec<_>>();
-        assert_eq!(label(chars(b"ba")), "a b");
-        assert_eq!(label(vec![Symbol::Epsilon, Symbol::Char(b'x')]), "ε x");
-        // runs of three or more become ranges
-        let letters: Vec<u8> = (b'a'..=b'z').collect();
-        assert_eq!(label(chars(&letters)), "a-z");
+        let chars = |text: &str| {
+            text.chars()
+                .map(|c| Symbol::Chars(CharSet::single(c)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(label(chars("ba")), "a b");
         assert_eq!(
-            label(
-                chars(b"012" as &[u8])
-                    .into_iter()
-                    .chain(chars(b"5ab"))
-                    .collect()
-            ),
+            label(vec![Symbol::Epsilon, Symbol::Chars(CharSet::single('x'))]),
+            "ε x"
+        );
+        // runs of three or more become ranges
+        let letters: String = ('a'..='z').collect();
+        assert_eq!(label(chars(&letters)), "a-z");
+        // Unicode characters, and Unicode control characters
+        assert_eq!(label(chars("äö\u{85}")), "\\u{85} ä ö");
+        assert_eq!(
+            label(chars("012").into_iter().chain(chars("5ab")).collect()),
             "0-2 5 a b"
         );
         // special characters
-        assert_eq!(label(chars(b" \t")), "\\t ␣");
-        assert_eq!(label(chars(&[0x01])), "\\x01");
+        assert_eq!(label(chars(" \t")), "\\t ␣");
+        assert_eq!(label(chars("\x01")), "\\x01");
         // every other character comes last
-        assert_eq!(label(vec![Symbol::Other, Symbol::Char(b'a')]), "a other");
+        assert_eq!(
+            label(vec![Symbol::Other, Symbol::Chars(CharSet::single('a'))]),
+            "a other"
+        );
     }
 
     #[test]

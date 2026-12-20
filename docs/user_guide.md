@@ -41,7 +41,8 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-f`, `--format dot\|mermaid` | Graph format for `--graph`; `dot` (Graphviz) is the default |
 | `-a`, `--and REGEX2` | Language operation: keep only strings REGEX2 also accepts; can be repeated (section 10) |
 | `-m`, `--minus REGEX2` | Language operation: leave out strings REGEX2 accepts; can be repeated (section 10) |
-| `--not` | Language operation: take every ASCII string REGEX does *not* accept (section 10) |
+| `--not` | Language operation: take every string REGEX does *not* accept (section 10) |
+| `-U`, `--unicode` | Strings are made of any Unicode characters, not only ASCII (section 2) |
 | `--empty` | Check whether the language is empty and exit (section 10) |
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
@@ -117,9 +118,9 @@ these shorthands:
 
 | Shorthand | Matches | In the classic syntax |
 | --- | --- | --- |
-| `.` | any ASCII character | a union of all 128 |
+| `.` | any character (ASCII, or Unicode with `-U`) | a union of all 128 |
 | `[abc]`, `[a-z]`, `[a-z0-9_]` | one of the listed characters; `a-z` is a range | `(a\|b\|c)` |
-| `[^ab]` | any ASCII character except those listed | a union of the other 126 |
+| `[^ab]` | any character except those listed | a union of the other 126 |
 | `x+` | one or more `x` | `xx*` |
 | `x?` | `x` or nothing | `(x\|)` |
 | `x{3}` | exactly 3 `x` | `xxx` |
@@ -137,8 +138,9 @@ $ kleene-re -E '[a-z]+(\.[a-z]+)*@[a-z]+\.(com|org)' -n 2
   operators while it reads the regex, so the language is exactly the one
   the classic form describes: `-E 'a{2,4}' --equiv 'aa(a|)(a|)'` prints
   `EQUIVALENT`.
-* **`.` and `[^…]` mean every ASCII character,** control characters
-  included: the same alphabet `--not` uses, so `-E '.*'` is the
+* **`.` and `[^…]` mean every character of the alphabet,** control
+  characters included (every ASCII character, or with `-U` every Unicode
+  character): the same alphabet `--not` uses, so `-E '.*'` is the
   complement of the empty language.
 * **Postfix operators bind like `*`** and can follow each other:
   `ab+` is `a(b+)`, and `a{2}{3}` is six `a`s.
@@ -152,9 +154,50 @@ $ kleene-re -E '[a-z]+(\.[a-z]+)*@[a-z]+\.(com|org)' -n 2
 * `-t` shows the tokens of an extended regex, with a class as one token:
   `Token(Class, [^a-c])`, `Token(Repeat, {2,5})`.
 
+### Unicode (`-U`)
+
+By default the alphabet is ASCII: regexes and strings may only contain the
+128 ASCII characters. With `-U` (`--unicode`) they may contain any Unicode
+character, and everything that ranges over "all characters" ranges over
+all 1,112,064 of them:
+
+```
+$ printf 'äiti\naiti\n' | kleene-re -U 'äiti'
+ACCEPT
+REJECT
+
+$ kleene-re -U -E '[α-ω]+' -n 3
+"α"
+"β"
+"γ"
+
+$ kleene-re -U -E '.' --count 1
+1112064
+
+$ kleene-re -U -E 'ä' --not --to-regex
+(([^ä]|ä.).*)?
+```
+
+* **A character is one symbol**, whatever its size in UTF-8: `.` matches
+  `ä` and `日`, and `--count` counts characters, not bytes.
+* **`.`, `[^…]` and `--not` take all of Unicode,** so `-U 'a' --not
+  --count 1` is 1,112,063 instead of 127. That is why ASCII stays the
+  default: over Unicode almost every complement has astronomically many
+  strings.
+* **Listing** (`-n`) shows printable ASCII first, then the other characters
+  that are not control characters, then control characters.
+* **Lines that are not valid UTF-8** are not strings: they get the message
+  `The string must be valid UTF-8. Try again`, and `--filter` leaves them
+  out.
+* Characters are compared exactly as they are: there is no case folding
+  and no Unicode normalisation, so `é` written as one character and as `e`
+  plus a combining accent are different strings.
+* `-U` combines with every other option, `-E` and `-S` included.
+
 ### Limits
 
-* Only ASCII characters are allowed, in the regex and in the test strings.
+* Only ASCII characters are allowed, in the regex and in the test strings,
+  unless `-U` is given.
 * Parentheses can be nested at most 200 levels deep. The length of the regex
   is not limited.
 * With `-E`, a count in `{n,m}` is at most 1000, and the regex written out
@@ -196,7 +239,7 @@ ACCEPT
 * **Quitting:** two empty lines in a row end the program, and so does Ctrl-D
   (end of input) at the start of a line.
 * A string with non-ASCII characters is not tested: the program prints a
-  message and asks for the next string.
+  message and asks for the next string (with `-U` they are fine).
 
 Strings can also be piped in, one per line:
 
@@ -481,8 +524,8 @@ $ kleene-re '(a|b|c)*' --and '(a|b|c)*a(a|b|c)*' --and '(a|b|c)*c(a|b|c)*' -n 2
 "ca"
 ```
 
-**The complement is taken over all ASCII strings**, since those are what
-the program reads. `--not` on `a*` therefore contains `b`, `%`, a space and
+**The complement is taken over all ASCII strings** (all Unicode strings
+with `-U`), since those are what the program reads. `--not` on `a*` therefore contains `b`, `%`, a space and
 so on; the drawings label all characters that the regexes do not mention
 with `other`. When strings are listed, printable characters come first (in
 ASCII order) and control characters after them, so the list does not start
@@ -606,8 +649,9 @@ There are three cases where no regex is printed:
 | `Parsing error at position N: written out, the regex would have over 10000 positions …` | With `-E`: counts that multiply to too large a regex, e.g. `(a{1000}){11}` |
 | `Parsing error at position N: '\' at the end of the regex has nothing to escape` | A single `\` at the very end |
 | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` | More than 200 nested parentheses |
-| `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
+| `Regular expression must contain valid ASCII characters only (-U allows Unicode).` | The regex has a non-ASCII character such as `ä`; add `-U` |
 | `The string must contain valid ASCII characters only. Try again` | A test string has a non-ASCII character, or bytes that are not valid UTF-8; the program goes on to the next string |
+| `The string must be valid UTF-8. Try again` | With `-U`: a test string's bytes are not valid UTF-8 |
 | `error: Found argument '-1' which wasn't expected, …` | The regex starts with `-`; put `--` before it (section 1) |
 | `REGEX2: …`, `--and: …`, `--minus: …` | Any of the regex errors above, in the regex given to that option |
 | `--graph nfa is not available with --and, --minus or --not: …` | A combined language has no NFA; use `--graph dfa` |

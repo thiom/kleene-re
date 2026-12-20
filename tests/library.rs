@@ -1,6 +1,8 @@
 //! The crate used as a library, through its public API only
 
-use kleene_re::{graph, language, to_regex, Automaton, Combine, Regex, Syntax, TokenType};
+use kleene_re::{
+    graph, language, to_regex, Alphabet, Automaton, Combine, Options, Regex, Syntax, TokenType,
+};
 
 fn automaton(regex: &str) -> Automaton {
     Automaton::new(&Regex::new(regex).unwrap())
@@ -22,7 +24,11 @@ fn matching() {
 
     let extended = Regex::with_syntax("[0-9]{3}-[0-9]{4}", Syntax::Extended).unwrap();
     assert_eq!(extended.matches("555-0123"), Ok(true));
-    let search = Regex::with_options("needle", Syntax::Classic, true).unwrap();
+    let options = Options {
+        search: true,
+        ..Options::default()
+    };
+    let search = Regex::with_options("needle", options).unwrap();
     assert_eq!(search.matches("haystack with a needle in it"), Ok(true));
 }
 
@@ -44,7 +50,7 @@ fn languages() {
     assert_eq!(language::count_strings(&no_aa, 3).to_string(), "5");
     assert_eq!(language::count_all_strings(&no_aa), None); // infinite
     assert!(no_aa.is_infinite());
-    assert!(no_aa.accepts(b"abab") && !no_aa.accepts(b"baab"));
+    assert!(no_aa.accepts("abab") && !no_aa.accepts("baab"));
 
     let same = automaton("(b|ab)*(a|)");
     assert_eq!(language::shortest_difference(&no_aa, &same), None);
@@ -64,10 +70,29 @@ fn graphs_and_tokens() {
     assert!(graph::to_dot(&graph, "G").starts_with("digraph G {"));
     assert!(graph::to_mermaid(&graph).starts_with("flowchart LR"));
 
-    let types: Vec<TokenType> = kleene_re::tokens("[ab]+", Syntax::Extended)
-        .iter()
+    let options = Options {
+        syntax: Syntax::Extended,
+        ..Options::default()
+    };
+    let types: Vec<TokenType> = kleene_re::tokens("[ab]+", options)
+        .into_iter()
         .map(|token| token.type_)
         .collect();
     assert_eq!(types.len(), 2);
     assert_eq!(types[1], TokenType::Plus);
+}
+
+#[test]
+fn unicode() {
+    let options = Options {
+        syntax: Syntax::Extended,
+        alphabet: Alphabet::Unicode,
+        ..Options::default()
+    };
+    let regex = Regex::with_options("[äöå]+", options).unwrap();
+    assert_eq!(regex.alphabet(), Alphabet::Unicode);
+    assert_eq!(regex.matches("åäö"), Ok(true));
+    let not_a = Automaton::new(&Regex::with_options("a", options).unwrap()).complement();
+    assert_eq!(language::count_strings(&not_a, 1).to_string(), "1112063");
+    assert!(not_a.accepts("日"));
 }

@@ -13,7 +13,7 @@ pub type StateId = usize;
 /// `transitions`; after that it is a single table lookup.
 pub struct DFA {
     pub accept_states: HashSet<i32>,
-    pub transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32> + Send>,
+    pub transitions: Box<dyn Fn(HashSet<i32>, char) -> HashSet<i32> + Send>,
     cache: RefCell<Cache>,
 }
 
@@ -29,7 +29,7 @@ struct Cache {
     /// id -> the set is empty, i.e. nothing can be accepted any more
     dead: Vec<bool>,
     /// (id, character) -> id of the next state
-    next: HashMap<(StateId, u8), StateId>,
+    next: HashMap<(StateId, char), StateId>,
 }
 
 impl DFA {
@@ -39,7 +39,7 @@ impl DFA {
     pub fn new(
         start_state: HashSet<i32>,
         accept_states: HashSet<i32>,
-        transitions: Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32> + Send>,
+        transitions: Box<dyn Fn(HashSet<i32>, char) -> HashSet<i32> + Send>,
     ) -> Self {
         let dfa = DFA {
             accept_states,
@@ -55,7 +55,7 @@ impl DFA {
     }
 
     /// Computes the next state without the cache
-    pub fn get_transition(&self, state: HashSet<i32>, character: u8) -> HashSet<i32> {
+    pub fn get_transition(&self, state: HashSet<i32>, character: char) -> HashSet<i32> {
         (self.transitions)(state, character)
     }
 
@@ -75,7 +75,7 @@ impl DFA {
     }
 
     /// The state reached from `state` with `character`, computed once and cached
-    pub(crate) fn next_state(&self, state: StateId, character: u8) -> StateId {
+    pub(crate) fn next_state(&self, state: StateId, character: char) -> StateId {
         if let Some(&next) = self.cache.borrow().next.get(&(state, character)) {
             return next;
         }
@@ -122,7 +122,7 @@ impl<'a> Recognizer<'a> {
         }
     }
 
-    fn make_transition(&mut self, character: u8) {
+    fn make_transition(&mut self, character: char) {
         self.current_state = self.dfa.next_state(self.current_state, character)
     }
 
@@ -133,8 +133,8 @@ impl<'a> Recognizer<'a> {
 
     /// Make transitions along the dfa given by the input string and check if
     /// We end up in an accept state
-    pub fn accepts(&mut self, input: &[u8]) -> bool {
-        for &symbol in input {
+    pub fn accepts(&mut self, input: &str) -> bool {
+        for symbol in input.chars() {
             self.make_transition(symbol);
             // No way out of the dead state: the rest of the input can't change the answer
             if self.dfa.is_dead(self.current_state) {
@@ -159,9 +159,9 @@ mod tests {
         assert!(nfa.is_ok());
         let dfa = nfa.unwrap().to_dfa();
         let mut recognizer = dfa.recognizer();
-        recognizer.make_transition('a' as u8);
+        recognizer.make_transition('a');
         assert!(!recognizer.is_accept_state());
-        recognizer.make_transition('b' as u8);
+        recognizer.make_transition('b');
         assert!(recognizer.is_accept_state());
     }
 
@@ -174,7 +174,7 @@ mod tests {
         assert!(nfa.is_ok());
         let dfa = nfa.unwrap().to_dfa();
         let mut recognizer = dfa.recognizer();
-        let input = "ab".to_string().into_bytes();
+        let input = "ab".to_string();
         assert!(recognizer.accepts(&input));
     }
 
@@ -187,7 +187,7 @@ mod tests {
         assert!(nfa.is_ok());
         let dfa = nfa.unwrap().to_dfa();
         let mut recognizer = dfa.recognizer();
-        let input = "a".to_string().into_bytes();
+        let input = "a".to_string();
         assert!(!recognizer.accepts(&input));
     }
 
@@ -199,7 +199,7 @@ mod tests {
         let nfa = parser.expr();
         assert!(nfa.is_ok());
         let dfa = nfa.unwrap().to_dfa();
-        let state = dfa.get_transition(dfa.start_state(), 'a' as u8);
+        let state = dfa.get_transition(dfa.start_state(), 'a');
         assert!(state.contains(&mut 3));
     }
 
@@ -219,9 +219,9 @@ mod tests {
         // a(b|c)* has 4 reachable DFA states plus the dead state (architecture.md 8.2)
         let dfa = dfa_for("a(b|c)*");
         let long: String = "a".to_string() + &"bc".repeat(10_000);
-        assert!(dfa.recognizer().accepts(long.as_bytes()));
+        assert!(dfa.recognizer().accepts(&long));
         assert_eq!(dfa.cached_states(), 4);
-        assert!(!dfa.recognizer().accepts(b"ad"));
+        assert!(!dfa.recognizer().accepts("ad"));
         assert_eq!(dfa.cached_states(), 5);
     }
 
@@ -239,12 +239,7 @@ mod tests {
         // Second round runs entirely from the cache
         for _ in 0..2 {
             for (input, expected) in cases {
-                assert_eq!(
-                    dfa.recognizer().accepts(input.as_bytes()),
-                    expected,
-                    "{}",
-                    input
-                );
+                assert_eq!(dfa.recognizer().accepts(input), expected, "{}", input);
             }
         }
     }
@@ -254,7 +249,7 @@ mod tests {
         let dfa = dfa_for("ab");
         let mut recognizer = dfa.recognizer();
         // 'x' leads to the dead state; nothing after it can make the string accepted
-        assert!(!recognizer.accepts(b"xab"));
+        assert!(!recognizer.accepts("xab"));
         assert!(dfa.is_dead(recognizer.current_state));
     }
 }

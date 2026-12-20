@@ -1,19 +1,21 @@
 use crate::dfa::DFA;
-use std::collections::HashSet;
+use crate::nfa_fragment::Label;
+use std::collections::{HashMap, HashSet};
 
 /// Nondeterministic finite automaton
 /// https://en.wikipedia.org/wiki/Nondeterministic_finite_automaton
 pub struct NFA {
     start_state: i32,
     accept_states: HashSet<i32>,
-    transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String> + Send>,
+    /// state -> (label, state reached with it)
+    transitions: HashMap<i32, Vec<(Label, i32)>>,
 }
 
 impl NFA {
     pub fn new(
         start_state: i32,
         accept_states: HashSet<i32>,
-        transitions: Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String> + Send>,
+        transitions: HashMap<i32, Vec<(Label, i32)>>,
     ) -> Self {
         NFA {
             start_state,
@@ -22,9 +24,20 @@ impl NFA {
         }
     }
 
-    /// Finds the destination state from a given state and a symbol
-    fn find_transitions(&self, state: i32, character: Option<u8>) -> Result<HashSet<i32>, String> {
-        (self.transitions)(state, character)
+    /// The transitions from `state`
+    fn from(&self, state: i32) -> impl Iterator<Item = &(Label, i32)> {
+        self.transitions.get(&state).into_iter().flatten()
+    }
+
+    /// The states reached from `state` with `character`
+    fn find_transitions(&self, state: i32, character: char) -> impl Iterator<Item = i32> + '_ {
+        self.from(state)
+            .filter(move |(label, _)| match label {
+                Label::Char(c) => *c == character,
+                Label::Set(set) => set.contains(character),
+                Label::Epsilon => false,
+            })
+            .map(|&(_, to)| to)
     }
 
     /// Eliminates the epsilon transitions for the dfa conversion: returns the
@@ -33,12 +46,14 @@ impl NFA {
         let mut not_visited: Vec<i32> = set.iter().copied().collect();
         let mut visited = set;
         while let Some(state) = not_visited.pop() {
-            if let Ok(states) = self.find_transitions(state, None) {
-                for next in states {
-                    // insert() returns false if the state was already seen
-                    if visited.insert(next) {
-                        not_visited.push(next);
-                    }
+            for (_, next) in self
+                .from(state)
+                .filter(|(label, _)| *label == Label::Epsilon)
+            {
+                let next = *next;
+                // insert() returns false if the state was already seen
+                if visited.insert(next) {
+                    not_visited.push(next);
                 }
             }
         }
@@ -49,14 +64,10 @@ impl NFA {
     pub fn to_dfa(self) -> DFA {
         let start = self.transform_transitions(vec![self.start_state].into_iter().collect());
         let accept = self.accept_states.clone();
-        let transition_set = move |set: HashSet<i32>, character: u8| {
+        let transition_set = move |set: HashSet<i32>, character: char| {
             let mut result = HashSet::<i32>::new();
             for state in set {
-                // Add to the result in place; `&result | &set` would build a
-                // new set for every NFA state
-                if let Ok(targets) = self.find_transitions(state, Some(character)) {
-                    result.extend(targets);
-                }
+                result.extend(self.find_transitions(state, character));
             }
             self.transform_transitions(result)
         };
@@ -117,8 +128,8 @@ mod tests {
         let scanner = Scanner::new(regex);
         let mut parser = Parser::new(scanner);
         let nfa = parser.expr().unwrap();
-        let result = nfa.find_transitions(2, Some('a' as u8)).unwrap();
-        assert!(result.contains(&mut 3));
+        let result: Vec<i32> = nfa.find_transitions(2, 'a').collect();
+        assert_eq!(result, [3]);
     }
 
     #[test]

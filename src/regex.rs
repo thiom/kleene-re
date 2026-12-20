@@ -1,7 +1,8 @@
-use crate::charset::{self, CharSet, ALL};
+use crate::charset::{self, Alphabet, CharSet};
 use crate::dfa::DFA;
+use crate::options::{Options, Syntax};
 use crate::parser::Parser;
-use crate::scanner::{Scanner, Syntax};
+use crate::scanner::Scanner;
 use crate::tokens::TokenType;
 use std::collections::BTreeSet;
 
@@ -20,24 +21,24 @@ use std::collections::BTreeSet;
 /// threads (`Sync`): matching fills its DFA cache. Give each thread its own.
 pub struct Regex {
     dfa: DFA,
-    /// The characters that need a column of their own when exploring the
-    /// automaton. All the other characters behave the same in the regex
-    /// (in the classic syntax: they lead straight to the dead state), so one
-    /// of them stands for all
-    alphabet: BTreeSet<u8>,
+    /// The groups of characters that behave the same in the regex, the
+    /// "other" group last (see `charset::groups`): the columns of its
+    /// complete automaton
+    groups: Vec<CharSet>,
+    alphabet: Alphabet,
 }
 
 impl Regex {
     /// Compiles `regex` in the classic syntax: union `|`, concatenation,
-    /// star `*`, grouping `( )` and `\\` escapes.
+    /// star `*`, grouping `( )` and `\\` escapes, over ASCII.
     ///
     /// Fails with a message (`Parsing error at position N: …` and a pointer
     /// into the regex) if the regex is not ASCII or not well formed.
     pub fn new(regex: &str) -> Result<Regex, String> {
-        Regex::with_syntax(regex, Syntax::Classic)
+        Regex::with_options(regex, Options::default())
     }
 
-    /// Compiles `regex` in the given syntax.
+    /// Compiles `regex` in the given syntax, over ASCII.
     ///
     /// ```
     /// use kleene_re::{Regex, Syntax};
@@ -47,49 +48,64 @@ impl Regex {
     /// assert!(Regex::with_syntax("[a-z", Syntax::Extended).is_err());
     /// ```
     pub fn with_syntax(regex: &str, syntax: Syntax) -> Result<Regex, String> {
-        Regex::with_options(regex, syntax, false)
+        Regex::with_options(
+            regex,
+            Options {
+                syntax,
+                ..Options::default()
+            },
+        )
     }
 
-    /// Compiles `regex` in the given syntax; with `search`, it matches every
-    /// string that contains a match somewhere (`.*regex.*`).
+    /// Compiles `regex` with the given options: syntax, searching (match
+    /// anywhere inside a string, `.*regex.*`) and alphabet.
     ///
     /// ```
-    /// use kleene_re::{Regex, Syntax};
+    /// use kleene_re::{Options, Regex};
     ///
-    /// let regex = Regex::with_options("cat", Syntax::Classic, true).unwrap();
+    /// let options = Options { search: true, ..Options::default() };
+    /// let regex = Regex::with_options("cat", options).unwrap();
     /// assert_eq!(regex.matches("the cat sat"), Ok(true));
     /// ```
-    pub fn with_options(regex: &str, syntax: Syntax, search: bool) -> Result<Regex, String> {
-        if !regex.is_ascii() {
+    pub fn with_options(regex: &str, options: Options) -> Result<Regex, String> {
+        if !options.alphabet.allows(regex) {
             return Err("Regex was not ascii".to_string());
         }
-        let scanner = Scanner::with_syntax(regex.to_string(), syntax);
-        let mut parser = Parser::new(scanner).searching(search);
+        let mut parser = Parser::new(Scanner::with_options(regex.to_string(), options));
         let nfa = parser.expr()?;
         // The regex parsed, so every Char token is a character of the
-        // regex, and every class or dot stands for its characters
-        // (a set, so each distinct one splits the groups only once). The
-        // `.*` that searching adds tells no characters apart
-        let sets: BTreeSet<CharSet> = Parser::new(Scanner::with_syntax(regex.to_string(), syntax))
-            .tokens()
-            .into_iter()
-            .filter_map(|token| match token.type_ {
-                TokenType::Char => Some(1 << token.value),
-                TokenType::Class(set) => Some(set),
-                TokenType::Dot => Some(ALL),
-                _ => None,
-            })
-            .collect();
-        let alphabet = charset::chars(ALL & !shared_column(&sets)).collect();
+        // regex, and every class or dot stands for its characters. The `.*`
+        // that searching adds tells no characters apart
+        // Characters are collected without duplicates first: a long regex
+        // repeats the same few characters
+        let mut characters = BTreeSet::new();
+        let mut sets: Vec<CharSet> = Vec::new();
+        for token in Parser::new(Scanner::with_options(regex.to_string(), options)).tokens() {
+            match token.type_ {
+                TokenType::Char => {
+                    characters.insert(token.value);
+                }
+                TokenType::Class(set, _) => sets.push(set),
+                TokenType::Dot => sets.push(CharSet::all(options.alphabet)),
+                _ => {}
+            }
+        }
+        sets.extend(characters.into_iter().map(CharSet::single));
         Ok(Regex {
             dfa: nfa.to_dfa(),
-            alphabet,
+            groups: charset::groups(&sets, options.alphabet),
+            alphabet: options.alphabet,
         })
     }
 
-    /// The characters that need a column of their own (see `alphabet`)
-    pub(crate) fn alphabet(&self) -> &BTreeSet<u8> {
-        &self.alphabet
+    /// The groups of characters that behave the same, "other" last
+    pub(crate) fn groups(&self) -> &[CharSet] {
+        &self.groups
+    }
+
+    /// The alphabet the regex was compiled over
+    pub fn alphabet(&self) -> Alphabet {
+        self.alphabet
     }
 
     pub(crate) fn dfa(&self) -> &DFA {
@@ -98,49 +114,18 @@ impl Regex {
 
     /// Is `string` in the language of the regex? The whole string must
     /// match (unless the regex was compiled with `search`). Fails if the
-    /// string is not ASCII.
+    /// string has characters outside the alphabet (for ASCII: if it is not
+    /// ASCII).
     ///
     /// Matching takes time linear in the length of the string: DFA states
     /// are built the first time the input reaches them and then cached in
     /// the `Regex`, so later calls get faster.
     pub fn matches(&self, string: &str) -> Result<bool, String> {
-        if !string.is_ascii() {
+        if !self.alphabet.allows(string) {
             return Err("Input string was not ascii".to_string());
         }
         let mut recognizer = self.dfa.recognizer();
-        Ok(recognizer.accepts(string.as_bytes()))
-    }
-}
-
-/// The characters that can share one column of the automaton, given the
-/// character sets of the regex (single characters, classes, dots).
-///
-/// Two characters behave the same in the regex if every set contains both
-/// or neither. Splitting ASCII by each set in turn gives these groups; the
-/// group with NUL shares the column, unless another group is larger. In the
-/// classic syntax that is every character the regex does not mention (NUL
-/// cannot be typed in an argument); for `a.*` it is everything but `a`
-fn shared_column<'a>(sets: impl IntoIterator<Item = &'a CharSet>) -> CharSet {
-    let mut groups: Vec<CharSet> = vec![ALL];
-    for &set in sets {
-        groups = groups
-            .into_iter()
-            .flat_map(|group| [group & set, group & !set])
-            .filter(|&group| group != 0)
-            .collect();
-    }
-    let with_nul = groups
-        .iter()
-        .copied()
-        .find(|&group| charset::contains(group, 0));
-    let largest = groups
-        .iter()
-        .copied()
-        .max_by_key(|group| group.count_ones());
-    match (with_nul, largest) {
-        (Some(nul), Some(large)) if large.count_ones() > nul.count_ones() => large,
-        (Some(nul), _) => nul,
-        (None, large) => large.unwrap_or(0),
+        Ok(recognizer.accepts(string))
     }
 }
 
@@ -504,33 +489,29 @@ mod tests {
 
     #[test]
     fn characters_that_behave_the_same_share_a_column() {
-        let alphabet = |regex: &str, syntax| -> Vec<u8> {
-            Regex::with_syntax(regex, syntax)
-                .unwrap()
-                .alphabet()
-                .iter()
-                .copied()
-                .collect()
+        let groups = |regex: &str, syntax| -> usize {
+            Regex::with_syntax(regex, syntax).unwrap().groups().len()
         };
-        // classic: the characters of the regex
-        assert_eq!(alphabet("b(a|c)*", Syntax::Classic), b"abc");
-        // . does not tell any character apart
-        assert_eq!(alphabet("a.*", Syntax::Extended), b"a");
-        assert_eq!(alphabet(".", Syntax::Extended), b"");
-        assert_eq!(alphabet("[^ab]x", Syntax::Extended), b"abx");
-        // the printable characters outnumber the control characters, so the
-        // control characters get the columns
-        let control: Vec<u8> = (0..b' ').chain([0x7f]).collect();
-        assert_eq!(alphabet("[ -~]*", Syntax::Extended), control);
-        assert_eq!(
-            shared_column(&[1 << b'a', ALL & !(1 << b'a')]),
-            ALL & !(1 << b'a')
-        );
+        // classic: one group per character, plus the rest
+        assert_eq!(groups("b(a|c)*", Syntax::Classic), 4);
+        // . tells no characters apart
+        assert_eq!(groups("a.*", Syntax::Extended), 2);
+        assert_eq!(groups(".", Syntax::Extended), 1);
+        // a class is one group, however many characters it has: here
+        // a-w and y-z together, x, and the rest
+        assert_eq!(groups("[a-z]+x?", Syntax::Extended), 3);
     }
 
     #[test]
     fn search_matches_anywhere() {
-        let search = |regex: &str, syntax| Regex::with_options(regex, syntax, true).unwrap();
+        let search = |regex: &str, syntax| {
+            let options = Options {
+                syntax,
+                search: true,
+                ..Options::default()
+            };
+            Regex::with_options(regex, options).unwrap()
+        };
         let ab = search("ab", Syntax::Classic);
         for s in ["ab", "xaby", "aab", "abab", "\x01ab\x7f"] {
             assert!(ab.matches(s).unwrap(), "{:?}", s);
@@ -547,7 +528,51 @@ mod tests {
             .matches("tel 55 01")
             .unwrap());
         // the .* around the regex gives no character a column of its own
-        assert_eq!(search("ab", Syntax::Classic).alphabet().len(), 2);
+        assert_eq!(search("ab", Syntax::Classic).groups().len(), 3);
+    }
+
+    fn unicode(regex: &str, syntax: Syntax) -> Regex {
+        let options = Options {
+            syntax,
+            alphabet: Alphabet::Unicode,
+            ..Options::default()
+        };
+        Regex::with_options(regex, options).unwrap()
+    }
+
+    #[test]
+    fn unicode_regexes_and_strings() {
+        // ASCII is the default: other characters are refused
+        assert!(Regex::new("ä").is_err());
+        assert!(Regex::new("a").unwrap().matches("ä").is_err());
+
+        let finnish = unicode("(ä|ö)*y", Syntax::Classic);
+        assert_eq!(finnish.matches("äöäy"), Ok(true));
+        assert_eq!(finnish.matches("aoy"), Ok(false));
+        let any = unicode(".", Syntax::Extended);
+        for s in ["a", "ä", "日", "😀", "\u{10ffff}"] {
+            assert_eq!(any.matches(s), Ok(true), "{:?}", s);
+        }
+        assert_eq!(any.matches("日本"), Ok(false));
+        let greek = unicode("[α-ω]+", Syntax::Extended);
+        assert_eq!(greek.matches("λόγος"), Ok(false)); // ό is not in α-ω
+        assert_eq!(greek.matches("λογος"), Ok(true));
+        assert_eq!(unicode("[^ä]", Syntax::Extended).matches("ö"), Ok(true));
+        // escapes work on any character
+        assert_eq!(unicode("\\ä", Syntax::Classic).matches("ä"), Ok(true));
+    }
+
+    #[test]
+    fn unicode_errors_point_at_characters_not_bytes() {
+        let options = Options {
+            alphabet: Alphabet::Unicode,
+            ..Options::default()
+        };
+        let error = Regex::with_options("ää|*", options).err().unwrap();
+        assert_eq!(
+            error,
+            "Parsing error at position 4: '*' has nothing to repeat\n  ää|*\n     ^"
+        );
     }
 
     #[test]

@@ -33,11 +33,13 @@ ACCEPT
 The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
 means `(ab)|c`. A string is accepted only if the **whole** string matches;
 with `-S` (search), if some part of it does.
-Regexes and test strings must be ASCII.
+Regexes and test strings must be ASCII, unless `-U` is given.
 
 With `-E` (extended syntax) the usual shorthands work too: `.`, `[a-z]`,
 `[^ab]`, `x+`, `x?` and `x{2,5}`. They are written out with the three
-operators above as the regex is read, so the theory stays the same.
+operators above as the regex is read, so the theory stays the same. With
+`-U` the alphabet is all of Unicode instead of ASCII: `ä` and `日` are
+characters like any other, and `.` and `--not` cover all 1,112,064.
 
 It can also list the shortest strings of a regex's language
 (`--examples N`), draw its NFA, DFA or minimal DFA (`--graph`, as Graphviz or
@@ -97,6 +99,7 @@ cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -r     # a regex for the result
 cargo run -- '(0|1)*0' -x < lines.txt                 # print the lines that match
 cargo run -- -E '[a-z]+[0-9]{2}' -n 3                 # extended syntax
 cargo run -- -S foo --minus bar -x < lines.txt        # lines with foo but not bar
+cargo run -- -U -E '[α-ω]+' -n 3                     # Unicode
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

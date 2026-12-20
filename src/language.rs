@@ -1,37 +1,21 @@
 //! Operations on languages, built on their complete DFAs (`Automaton`)
 
 use crate::automaton::Automaton;
+use crate::charset::{self, display_key, CharSet};
 use crate::natural::Natural;
 use std::collections::{HashMap, VecDeque};
 
-/// The order in which characters are tried and listed: printable characters
-/// (space to `~`) in ASCII order first, then control characters. Plain
-/// ASCII order would start every list of a complement with a NUL character.
-pub(crate) fn display_key(character: u8) -> u16 {
-    if (0x20..=0x7e).contains(&character) {
-        character as u16
-    } else {
-        0x100 + character as u16
-    }
-}
-
-/// Every (character, column) of `automaton`, in display order
-fn characters_in_display_order(automaton: &Automaton) -> Vec<(u8, usize)> {
-    let mut characters: Vec<(u8, usize)> =
-        (0..128u8).map(|c| (c, automaton.column_of(c))).collect();
-    characters.sort_by_key(|&(c, _)| display_key(c));
-    characters
-}
-
 /// The first `limit` strings of the language, shortest first and in display
-/// order (see `display_key`) among strings of the same length. Returns fewer
-/// if the language is finite and has fewer strings.
+/// order (printable ASCII first, then other characters, control characters
+/// last) among strings of the same length. Returns fewer if the language is
+/// finite and has fewer strings.
 ///
 /// For each length L, the states that accept in exactly L steps tell
 /// whether the language has a string of length L at all, and guide a walk
 /// that lists exactly those strings without trying dead ends. The work is
 /// therefore proportional to what is printed, even when the shortest
-/// strings are long, as in `(a|b)*aaaaaaaaaa`.
+/// strings are long, as in `(a|b)*aaaaaaaaaa`, or when a step could take
+/// any of a million Unicode characters.
 pub fn shortest_strings(automaton: &Automaton, limit: usize) -> Vec<String> {
     let mut found = Vec::new();
     if limit == 0 || !automaton.live()[Automaton::START] {
@@ -44,21 +28,13 @@ pub fn shortest_strings(automaton: &Automaton, limit: usize) -> Vec<String> {
     } else {
         automaton.len()
     };
-    let characters = characters_in_display_order(automaton);
     // accepts_in[k][state]: from `state`, an accepting state is reached in
     // exactly k steps
     let mut accepts_in = vec![automaton.accepting.clone()];
     let mut length = 0;
     loop {
         if accepts_in[length][Automaton::START] {
-            list_strings_of_length(
-                automaton,
-                &characters,
-                &accepts_in,
-                length,
-                limit,
-                &mut found,
-            );
+            list_strings_of_length(automaton, &accepts_in, length, limit, &mut found);
             if found.len() == limit {
                 break;
             }
@@ -73,49 +49,112 @@ pub fn shortest_strings(automaton: &Automaton, limit: usize) -> Vec<String> {
     found
 }
 
+/// One step of the walk in `list_strings_of_length`: the characters still
+/// to try from `state`, as runs in display order
+struct Step {
+    state: usize,
+    prefix: String,
+    runs: Vec<(char, char)>,
+    /// The run being tried, and the next character in it
+    run: usize,
+    next: Option<char>,
+}
+
+impl Step {
+    /// The characters that lead from `state` to a state that accepts in
+    /// exactly `remaining - 1` more steps
+    fn new(
+        automaton: &Automaton,
+        accepts_in: &[Vec<bool>],
+        state: usize,
+        prefix: String,
+        remaining: usize,
+    ) -> Step {
+        let useful = automaton.transitions[state]
+            .iter()
+            .enumerate()
+            .filter(|&(_, &target)| accepts_in[remaining - 1][target])
+            .fold(CharSet::empty(), |set, (column, _)| {
+                set.union(&automaton.columns[column])
+            });
+        let runs = useful.display_ranges();
+        let next = runs.first().map(|&(first, _)| first);
+        Step {
+            state,
+            prefix,
+            runs,
+            run: 0,
+            next,
+        }
+    }
+
+    /// The next character to try, in display order
+    fn take(&mut self) -> Option<char> {
+        let c = self.next?;
+        let (_, last) = self.runs[self.run];
+        self.next = if c < last {
+            charset::next_char(c)
+        } else {
+            self.run += 1;
+            self.runs.get(self.run).map(|&(first, _)| first)
+        };
+        Some(c)
+    }
+}
+
 /// Adds the strings of exactly `length` characters in the language to
 /// `found`, in display order, until there are `limit` strings. Only steps
 /// that can still end in an accepting state after the remaining characters
-/// are taken, so every branch produces at least one string.
+/// are taken, so every branch produces at least one string. The characters
+/// of a step are taken one at a time, so a step that could take any of a
+/// million characters costs no more than the strings it produces
 fn list_strings_of_length(
     automaton: &Automaton,
-    characters: &[(u8, usize)],
     accepts_in: &[Vec<bool>],
     length: usize,
     limit: usize,
     found: &mut Vec<String>,
 ) {
-    // Depth-first with an explicit stack (strings can be long); children
-    // are pushed in reverse so the first character comes out first
-    let mut stack: Vec<(usize, Vec<u8>)> = vec![(Automaton::START, Vec::new())];
-    while let Some((state, prefix)) = stack.pop() {
-        let remaining = length - prefix.len();
+    if length == 0 {
+        found.push(String::new());
+        return;
+    }
+    // Depth-first with an explicit stack (strings can be long)
+    let mut stack = vec![Step::new(
+        automaton,
+        accepts_in,
+        Automaton::START,
+        String::new(),
+        length,
+    )];
+    while let Some(step) = stack.last_mut() {
+        let Some(c) = step.take() else {
+            stack.pop();
+            continue;
+        };
+        let column = automaton.column_of(c).expect("a character of the alphabet");
+        let target = automaton.transitions[step.state][column];
+        let mut prefix = step.prefix.clone();
+        prefix.push(c);
+        let remaining = length - stack.len();
         if remaining == 0 {
-            found.push(prefix.iter().map(|&byte| byte as char).collect());
+            found.push(prefix);
             if found.len() == limit {
                 return;
             }
-            continue;
-        }
-        for &(character, column) in characters.iter().rev() {
-            let target = automaton.transitions[state][column];
-            if accepts_in[remaining - 1][target] {
-                let mut longer = prefix.clone();
-                longer.push(character);
-                stack.push((target, longer));
-            }
+        } else {
+            stack.push(Step::new(automaton, accepts_in, target, prefix, remaining));
         }
     }
 }
 
-/// How many characters each column of `automaton` stands for: 1 for a
-/// character's own column, all the rest for the "other" column
+/// How many characters each column of `automaton` stands for
 fn column_weights(automaton: &Automaton) -> Vec<u32> {
-    let mut weights = vec![1; automaton.symbols.len()];
-    if automaton.symbols.len() < 128 {
-        weights.push(128 - automaton.symbols.len() as u32);
-    }
-    weights
+    automaton
+        .columns
+        .iter()
+        .map(|column| column.len() as u32)
+        .collect()
 }
 
 /// One step of counting: given, for every state, the number of strings of
@@ -192,27 +231,26 @@ pub struct Difference {
 /// state. Breadth-first order makes the first such pair the shortest
 /// difference.
 pub fn shortest_difference(first: &Automaton, second: &Automaton) -> Option<Difference> {
-    let mut symbols: Vec<u8> = first
-        .symbols
-        .iter()
-        .chain(&second.symbols)
-        .copied()
-        .collect();
-    symbols.sort();
-    symbols.dedup();
-    let (a, b) = (first.with_symbols(&symbols), second.with_symbols(&symbols));
+    let (columns, other) = first.common_columns(second);
+    let (a, b) = (
+        first.with_columns(&columns, other),
+        second.with_columns(&columns, other),
+    );
     // One character per column is enough for a shortest difference: the
     // first one in display order, so the answer is the first in that order
-    let mut columns: Vec<(u8, usize)> = Vec::new();
-    for (character, column) in characters_in_display_order(&a) {
-        if !columns.iter().any(|&(_, seen)| seen == column) {
-            columns.push((character, column));
-        }
-    }
+    let mut steps: Vec<(char, usize)> = columns
+        .iter()
+        .enumerate()
+        .map(|(column, set)| {
+            let c = set.first_in_display_order().expect("columns are not empty");
+            (c, column)
+        })
+        .collect();
+    steps.sort_by_key(|&(c, _)| display_key(c));
     let start = (Automaton::START, Automaton::START);
 
     // How each pair was first reached, for rebuilding the string
-    let mut reached_from: HashMap<(usize, usize), Option<((usize, usize), u8)>> = HashMap::new();
+    let mut reached_from: HashMap<(usize, usize), Option<((usize, usize), char)>> = HashMap::new();
     reached_from.insert(start, None);
     let mut queue = VecDeque::from([start]);
 
@@ -224,7 +262,7 @@ pub fn shortest_difference(first: &Automaton, second: &Automaton) -> Option<Diff
                 accepted_by_first: accepts_a,
             });
         }
-        for &(character, column) in &columns {
+        for &(character, column) in &steps {
             let next = (a.transitions[pair.0][column], b.transitions[pair.1][column]);
             if !reached_from.contains_key(&next) {
                 reached_from.insert(next, Some((pair, character)));
@@ -238,14 +276,14 @@ pub fn shortest_difference(first: &Automaton, second: &Automaton) -> Option<Diff
 /// Rebuilds the string that leads from the start to `pair`
 fn path_to(
     mut pair: (usize, usize),
-    reached_from: &HashMap<(usize, usize), Option<((usize, usize), u8)>>,
+    reached_from: &HashMap<(usize, usize), Option<((usize, usize), char)>>,
 ) -> String {
     let mut reversed = Vec::new();
     while let Some(&Some((previous, symbol))) = reached_from.get(&pair) {
         reversed.push(symbol);
         pair = previous;
     }
-    reversed.iter().rev().map(|&byte| byte as char).collect()
+    reversed.iter().rev().collect()
 }
 
 //grcov-excl-start
@@ -482,8 +520,8 @@ mod tests {
             for length in 0..=6 {
                 let expected = (0..1u32 << length)
                     .filter(|bits| {
-                        let string: Vec<u8> = (0..length)
-                            .map(|i| if bits >> i & 1 == 1 { b'b' } else { b'a' })
+                        let string: String = (0..length)
+                            .map(|i| if bits >> i & 1 == 1 { 'b' } else { 'a' })
                             .collect();
                         compiled.accepts(&string)
                     })
@@ -499,11 +537,54 @@ mod tests {
         }
     }
 
+    fn unicode(regex: &str) -> Automaton {
+        let options = crate::options::Options {
+            syntax: crate::options::Syntax::Extended,
+            alphabet: crate::charset::Alphabet::Unicode,
+            ..Default::default()
+        };
+        Automaton::new(&Regex::with_options(regex, options).unwrap())
+    }
+
+    #[test]
+    fn unicode_counts_and_lists() {
+        assert_eq!(count_strings(&unicode("."), 1).to_string(), "1112064");
+        assert_eq!(
+            count_strings(&unicode("a").complement(), 1).to_string(),
+            "1112063"
+        );
+        assert_eq!(count_strings(&unicode("[α-ω]"), 1).to_string(), "25");
+        // printable ASCII first, then the rest of Unicode, control
+        // characters last
+        let strings = shortest_strings(&unicode("[^a]"), 200);
+        assert_eq!(strings[..3], [" ", "!", "\""]);
+        // the 94 printable ASCII characters other than a, then U+00A0
+        assert_eq!(strings[94], "\u{a0}");
+        // listing never walks through all million characters
+        let many = shortest_strings(&unicode(".."), 100_000);
+        assert_eq!(many.len(), 100_000);
+        assert_eq!(many[1], " !");
+        // a difference only a non-ASCII character shows
+        let difference = shortest_difference(&unicode("[a-z]*"), &unicode("[^0-9]*")).unwrap();
+        assert_eq!(difference.string, " ");
+        let only_umlaut = shortest_difference(&unicode("[a-zä]"), &unicode("[a-z]")).unwrap();
+        assert_eq!(only_umlaut.string, "ä");
+    }
+
+    #[test]
+    fn languages_without_characters_can_be_infinite() {
+        // every non-empty string: the only cycle is on "any character",
+        // which an earlier version did not follow
+        assert!(automaton("()").complement().is_infinite());
+        assert_eq!(count_all_strings(&automaton("()").complement()), None);
+        assert_eq!(count_all_strings(&unicode(".").complement()), None);
+    }
+
     #[test]
     fn display_order_puts_printable_characters_first() {
-        let mut characters: Vec<u8> = vec![b'b', 0x00, b' ', b'~', b'\t', b'A'];
+        let mut characters = vec!['b', '\0', ' ', '~', '\t', 'A', 'ä'];
         characters.sort_by_key(|&c| display_key(c));
-        assert_eq!(characters, [b' ', b'A', b'b', b'~', 0x00, b'\t']);
+        assert_eq!(characters, [' ', 'A', 'b', '~', 'ä', '\0', '\t']);
     }
 
     #[test]
@@ -512,9 +593,9 @@ mod tests {
         // everything with a character other than a, starting with the
         // printable ones
         assert_eq!(shortest_strings(&not_a_star, 3), [" ", "!", "\""]);
-        assert!(not_a_star.accepts(b"ab"));
-        assert!(!not_a_star.accepts(b"aaa"));
-        assert!(!not_a_star.accepts(b""));
+        assert!(not_a_star.accepts("ab"));
+        assert!(!not_a_star.accepts("aaa"));
+        assert!(!not_a_star.accepts(""));
         // complementing twice gives the language back
         assert_eq!(
             shortest_difference(&not_a_star.complement(), &automaton("a*")),
@@ -540,7 +621,7 @@ mod tests {
             shortest_strings(&no_aa, 8),
             ["", "a", "b", "ab", "ba", "bb", "aba", "abb"]
         );
-        assert!(!no_aa.accepts(b"baab"));
+        assert!(!no_aa.accepts("baab"));
         // the same language written as a regex
         assert_eq!(shortest_difference(&no_aa, &automaton("(b|ab)*(a|)")), None);
     }
@@ -560,8 +641,9 @@ mod tests {
     fn product_with_different_characters() {
         // the product needs columns for a, b and c, and still "other"
         let product = automaton("a(b|c)").product(&automaton("(a|b)*"), Combine::Minus);
-        assert_eq!(product.symbols, b"abc");
-        assert!(product.has_other());
+        let singles: Vec<CharSet> = "abc".chars().map(CharSet::single).collect();
+        assert_eq!(product.columns[..3], singles);
+        assert!(product.other && product.columns.len() == 4);
         assert_eq!(shortest_strings(&product, 5), ["ac"]);
     }
 

@@ -913,3 +913,60 @@ fn search_works_in_the_language_modes() {
         .success()
         .stdout(predicate::str::ends_with("b.*\n"));
 }
+
+#[test]
+fn unicode_needs_u() {
+    assert_regex_error("ä", "valid ASCII characters only (-U allows Unicode)");
+    cli()
+        .args(["-U", "(ä|ö)*"])
+        .write_stdin("äö\nao\n\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nREJECT\nACCEPT\n");
+}
+
+#[test]
+fn unicode_languages() {
+    cli()
+        .args(["-U", "-E", ".", "-c", "1"])
+        .assert()
+        .success()
+        .stdout("1112064\n");
+    cli()
+        .args(["-U", "-E", "[α-ω]+", "-n", "2"])
+        .assert()
+        .success()
+        .stdout("\"α\"\n\"β\"\n");
+    cli()
+        .args(["-U", "-E", "ä", "--not", "-r"])
+        .assert()
+        .success()
+        .stdout("(([^ä]|ä.).*)?\n");
+    cli()
+        .args(["-U", "-S", "ï", "-x"])
+        .write_stdin("naïve\nnaive\n")
+        .assert()
+        .success()
+        .stdout("naïve\n");
+}
+
+#[test]
+fn unicode_rejects_invalid_utf8_lines() {
+    cli()
+        .args(["-U", "-E", "caf."])
+        .write_stdin(b"caf\xe9\ncaf\xc3\xa9\n".as_slice())
+        .assert()
+        .success()
+        .stdout("ACCEPT\n")
+        .stderr(predicate::str::contains("must be valid UTF-8"));
+}
+
+#[test]
+fn a_language_without_characters_can_be_infinite() {
+    // every non-empty string: an earlier version counted 16512
+    cli()
+        .args(["()", "--not", "-c", "all"])
+        .assert()
+        .success()
+        .stdout("infinite\n");
+}

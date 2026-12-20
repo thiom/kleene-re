@@ -1,5 +1,5 @@
-use crate::charset::{self, CharSet};
-use crate::nfa_fragment::NFAFragment;
+use crate::charset::CharSet;
+use crate::nfa_fragment::{Label, NFAFragment};
 
 /// Abstract syntax tree (AST) nodes.
 ///
@@ -13,7 +13,7 @@ pub enum Node {
     /// The empty string (epsilon), e.g. `()` or the empty side of `a|`
     Empty,
     Character {
-        character: u8,
+        character: char,
     },
     /// Any one character of a set: `.` or `[...]` in the extended syntax
     Class(CharSet),
@@ -31,7 +31,7 @@ impl Node {
         Node::Empty
     }
 
-    pub fn character(character: u8) -> Self {
+    pub fn character(character: char) -> Self {
         Node::Character { character }
     }
 
@@ -113,18 +113,17 @@ impl Node {
                 let lhs = counter.new_state();
                 let rhs = counter.new_state();
                 let mut fragment = NFAFragment::new(lhs, vec![rhs].into_iter().collect());
-                fragment.create_transition(lhs, Some(character), rhs);
+                fragment.create_transition(lhs, Label::Char(character), rhs);
                 fragment
             }
 
-            // Like a character, with one transition for each character
+            // Like a character, with one transition for the whole set (a
+            // dot in Unicode stands for a million characters)
             Node::Class(set) => {
                 let lhs = counter.new_state();
                 let rhs = counter.new_state();
                 let mut fragment = NFAFragment::new(lhs, vec![rhs].into_iter().collect());
-                for character in charset::chars(set) {
-                    fragment.create_transition(lhs, Some(character), rhs);
-                }
+                fragment.create_transition(lhs, Label::Set(set), rhs);
                 fragment
             }
 

@@ -1,10 +1,10 @@
 //! Tokens: what the scanner turns the characters of a regex into
 
-use crate::charset::{class_text, CharSet};
+use crate::charset::{class_text, Alphabet, CharSet};
 use std::fmt::{self, Display, Formatter};
 
 /// The kind of a token
-#[derive(Debug, Copy, PartialOrd, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum TokenType {
     /// `*`
     Star,
@@ -27,8 +27,9 @@ pub enum TokenType {
     // The rest only come from the extended syntax (-E)
     /// `.`: any ASCII character
     Dot,
-    /// `[...]` or `[^...]`, as the set of characters it matches
-    Class(CharSet),
+    /// `[...]` or `[^...]`, as the set of characters it matches, and the
+    /// alphabet `[^...]` was taken over
+    Class(CharSet, Alphabet),
     /// `+`: one or more
     Plus,
     /// `?`: zero or one
@@ -49,20 +50,22 @@ pub struct Token {
     /// The kind of token
     pub type_: TokenType,
     /// The character it was read from (for `Char`, the character itself)
-    pub value: u8,
+    pub value: char,
 }
 
 impl Token {
     /// A token of the given kind, read from `value`
-    pub fn new(type_: TokenType, value: u8) -> Self {
+    pub fn new(type_: TokenType, value: char) -> Self {
         Token { type_, value }
     }
 }
 
 impl Display for Token {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        match self.type_ {
-            TokenType::Class(set) => write!(f, "Token(Class, {})", class_text(set)),
+        match &self.type_ {
+            TokenType::Class(set, alphabet) => {
+                write!(f, "Token(Class, {})", class_text(set, *alphabet))
+            }
             TokenType::Repeat { min, max } => {
                 let text = match max {
                     Some(max) if max == min => format!("{{{}}}", min),
@@ -71,7 +74,7 @@ impl Display for Token {
                 };
                 write!(f, "Token(Repeat, {})", text)
             }
-            other => write!(f, "Token({:?}, {})", other, self.value as char),
+            other => write!(f, "Token({:?}, {})", other, self.value),
         }
     }
 }
@@ -82,14 +85,24 @@ impl Display for Token {
 mod tests {
     use super::*;
 
-    fn set(chars: &[u8]) -> CharSet {
-        chars.iter().fold(0, |set, &c| set | 1 << c)
+    fn set(chars: &str) -> CharSet {
+        chars
+            .chars()
+            .fold(CharSet::empty(), |set, c| set.union(&CharSet::single(c)))
     }
 
     #[test]
     fn extended_tokens_are_shown_as_written() {
-        let show = |type_| Token::new(type_, b'{').to_string();
-        assert_eq!(show(TokenType::Class(set(b"abc"))), "Token(Class, [a-c])");
+        let show = |type_| Token::new(type_, '{').to_string();
+        let ascii = Alphabet::Ascii;
+        assert_eq!(
+            show(TokenType::Class(set("abc"), ascii)),
+            "Token(Class, [a-c])"
+        );
+        assert_eq!(
+            show(TokenType::Class(set("a").complement(ascii), ascii)),
+            "Token(Class, [^a])"
+        );
         assert_eq!(
             show(TokenType::Repeat {
                 min: 2,
@@ -108,10 +121,7 @@ mod tests {
             show(TokenType::Repeat { min: 2, max: None }),
             "Token(Repeat, {2,})"
         );
-        assert_eq!(
-            Token::new(TokenType::Dot, b'.').to_string(),
-            "Token(Dot, .)"
-        );
+        assert_eq!(Token::new(TokenType::Dot, '.').to_string(), "Token(Dot, .)");
     }
 }
 

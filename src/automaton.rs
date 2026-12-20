@@ -2,24 +2,31 @@
 //! automaton at once (listing strings, exporting, minimising, combining
 //! languages). Matching a plain regex does not need it: it uses the lazy DFA.
 
+use crate::charset::{Alphabet, CharSet};
 use crate::dfa::{StateId, DFA};
 use crate::regex::Regex;
 use std::collections::HashMap;
 
-/// How many characters there are: the program works on ASCII
-const ASCII: usize = 128;
-
-/// A complete DFA over all ASCII characters: every DFA state reachable from
-/// the start, numbered 0.. in breadth-first order (0 is the start).
+/// A complete DFA over an alphabet (ASCII or Unicode): every DFA state
+/// reachable from the start, numbered 0.. in breadth-first order (0 is the
+/// start).
 ///
-/// The columns of the transition table are the characters in `symbols`, in
-/// ASCII order, followed by one more column, "other", that stands for every
-/// ASCII character not in `symbols` (they all behave the same). If `symbols`
-/// already has all 128 characters there is no "other" column.
+/// The columns of the transition table are groups of characters that
+/// behave the same (see `charset::groups`): for a classic regex, one column
+/// per character it mentions, sorted, and a last "other" column for every
+/// other character of the alphabet. A class such as `[a-z]` is one column,
+/// and so is the rest of Unicode, so the table stays small however large
+/// the alphabet is.
 #[derive(Debug, PartialEq)]
 pub struct Automaton {
-    /// The characters with a column of their own, in ASCII order
-    pub(crate) symbols: Vec<u8>,
+    pub(crate) alphabet: Alphabet,
+    /// The groups of characters, a partition of the alphabet
+    pub(crate) columns: Vec<CharSet>,
+    /// Is the last column the "other" one (shown as `other` in graphs)?
+    pub(crate) other: bool,
+    /// (first character of a run, its column), sorted: finds the column of
+    /// a character by binary search
+    lookup: Vec<(char, usize)>,
     /// transitions[state][column] = the state reached with that column's
     /// character(s)
     pub(crate) transitions: Vec<Vec<usize>>,
@@ -35,6 +42,17 @@ pub enum Combine {
     Minus,
 }
 
+/// The lookup table for `columns`
+fn lookup(columns: &[CharSet]) -> Vec<(char, usize)> {
+    let mut lookup: Vec<(char, usize)> = columns
+        .iter()
+        .enumerate()
+        .flat_map(|(column, set)| set.ranges().map(move |(first, _)| (first, column)))
+        .collect();
+    lookup.sort_unstable();
+    lookup
+}
+
 impl Automaton {
     pub(crate) const START: usize = 0;
 
@@ -42,11 +60,13 @@ impl Automaton {
     /// be exponential in the length of the regex.
     pub fn new(regex: &Regex) -> Self {
         let dfa = regex.dfa();
-        let symbols: Vec<u8> = regex.alphabet().iter().copied().collect();
-        // Every character outside the regex leads to the dead state; any one
-        // of them computes the "other" column
-        let stand_in = (0..ASCII as u8).find(|c| !regex.alphabet().contains(c));
-        let columns: Vec<u8> = symbols.iter().copied().chain(stand_in).collect();
+        let columns = regex.groups().to_vec();
+        // Every character of a group behaves the same, so any one of them
+        // computes the group's column
+        let representatives: Vec<char> = columns
+            .iter()
+            .map(|group| group.first().expect("groups are not empty"))
+            .collect();
         let mut number: HashMap<StateId, usize> = HashMap::from([(DFA::START, 0)]);
         let mut order = vec![DFA::START];
         let mut transitions = Vec::new();
@@ -54,7 +74,7 @@ impl Automaton {
         while next_to_visit < order.len() {
             let state = order[next_to_visit];
             next_to_visit += 1;
-            let row = columns
+            let row = representatives
                 .iter()
                 .map(|&symbol| {
                     let target = dfa.next_state(state, symbol);
@@ -67,66 +87,125 @@ impl Automaton {
             transitions.push(row);
         }
         let accepting = order.iter().map(|&state| dfa.is_accepting(state)).collect();
+        Automaton::with_parts(regex.alphabet(), columns, true, transitions, accepting)
+    }
+
+    fn with_parts(
+        alphabet: Alphabet,
+        columns: Vec<CharSet>,
+        other: bool,
+        transitions: Vec<Vec<usize>>,
+        accepting: Vec<bool>,
+    ) -> Automaton {
         Automaton {
-            symbols,
+            alphabet,
+            lookup: lookup(&columns),
+            columns,
+            other,
             transitions,
             accepting,
         }
     }
 
-    /// Is there an "other" column (some ASCII character without its own)?
-    #[cfg(test)]
-    pub(crate) fn has_other(&self) -> bool {
-        self.symbols.len() < ASCII
+    /// The alphabet the automaton reads
+    pub fn alphabet(&self) -> Alphabet {
+        self.alphabet
     }
 
-    /// The column that `character` (ASCII) belongs to
-    pub(crate) fn column_of(&self, character: u8) -> usize {
-        self.symbols
-            .binary_search(&character)
-            .unwrap_or(self.symbols.len())
+    /// The column that `character` belongs to, if it is in the alphabet
+    pub(crate) fn column_of(&self, character: char) -> Option<usize> {
+        if !self.alphabet.contains(character) {
+            return None;
+        }
+        let at = self
+            .lookup
+            .partition_point(|&(first, _)| first <= character);
+        Some(self.lookup[at - 1].1)
     }
 
-    /// Does the automaton accept `input` (ASCII)?
-    pub fn accepts(&self, input: &[u8]) -> bool {
+    /// Is `input` in the language? A string with characters outside the
+    /// alphabet is not
+    pub fn accepts(&self, input: &str) -> bool {
         let mut state = Automaton::START;
-        for &byte in input {
-            state = self.transitions[state][self.column_of(byte)];
+        for character in input.chars() {
+            match self.column_of(character) {
+                Some(column) => state = self.transitions[state][column],
+                None => return false,
+            }
         }
         self.accepting[state]
     }
 
-    /// The same automaton with a column for each of `symbols`, which must
-    /// include all of `self.symbols` (in ASCII order). Characters that move
-    /// from "other" to a column of their own get a copy of the "other" column
-    pub(crate) fn with_symbols(&self, symbols: &[u8]) -> Automaton {
-        let other = symbols.len() < ASCII;
+    /// The same automaton with `columns`, a partition of the alphabet in
+    /// which every group lies inside one of this automaton's columns
+    pub(crate) fn with_columns(&self, columns: &[CharSet], other: bool) -> Automaton {
+        let old: Vec<usize> = columns
+            .iter()
+            .map(|group| {
+                let c = group.first().expect("groups are not empty");
+                self.column_of(c).expect("the same alphabet")
+            })
+            .collect();
         let transitions = self
             .transitions
             .iter()
-            .map(|row| {
-                let mut new_row: Vec<usize> =
-                    symbols.iter().map(|&c| row[self.column_of(c)]).collect();
-                if other {
-                    new_row.push(row[self.symbols.len()]);
-                }
-                new_row
-            })
+            .map(|row| old.iter().map(|&column| row[column]).collect())
             .collect();
-        Automaton {
-            symbols: symbols.to_vec(),
+        Automaton::with_parts(
+            self.alphabet,
+            columns.to_vec(),
+            other,
             transitions,
-            accepting: self.accepting.clone(),
+            self.accepting.clone(),
+        )
+    }
+
+    /// The columns of both automata together: every non-empty intersection
+    /// of a column of one with a column of the other, sorted by first
+    /// character, with "other" (where both "other" columns meet) last
+    pub(crate) fn common_columns(&self, other: &Automaton) -> (Vec<CharSet>, bool) {
+        assert_eq!(self.alphabet, other.alphabet, "automata over one alphabet");
+        let last_of = |a: &Automaton| a.other.then(|| a.columns.len() - 1);
+        let mut columns = Vec::new();
+        let mut rest = None;
+        for (i, a) in self.columns.iter().enumerate() {
+            for (j, b) in other.columns.iter().enumerate() {
+                let both = a.intersection(b);
+                if both.is_empty() {
+                    continue;
+                }
+                if Some(i) == last_of(self) && Some(j) == last_of(other) {
+                    rest = Some(both);
+                } else {
+                    columns.push(both);
+                }
+            }
+        }
+        columns.sort_by_key(|group| group.first());
+        let has_rest = rest.is_some();
+        columns.extend(rest);
+        (columns, has_rest)
+    }
+
+    /// The complement: every string over the alphabet that this automaton
+    /// rejects. The automaton is complete, so swapping accepting and
+    /// rejecting is enough
+    pub fn complement(&self) -> Automaton {
+        Automaton {
+            accepting: self.accepting.iter().map(|&a| !a).collect(),
+            ..self.clone_shape()
         }
     }
 
-    /// The complement: every ASCII string this automaton rejects. The
-    /// automaton is complete, so swapping accepting and rejecting is enough
-    pub fn complement(&self) -> Automaton {
+    /// A copy with the same columns and transitions
+    fn clone_shape(&self) -> Automaton {
         Automaton {
-            symbols: self.symbols.clone(),
+            alphabet: self.alphabet,
+            columns: self.columns.clone(),
+            other: self.other,
+            lookup: self.lookup.clone(),
             transitions: self.transitions.clone(),
-            accepting: self.accepting.iter().map(|&a| !a).collect(),
+            accepting: self.accepting.clone(),
         }
     }
 
@@ -135,10 +214,11 @@ impl Automaton {
     /// the two answers whether a pair accepts. Only pairs reachable from the
     /// start are built, numbered breadth-first
     pub fn product(&self, other: &Automaton, combine: Combine) -> Automaton {
-        let mut symbols: Vec<u8> = self.symbols.iter().chain(&other.symbols).copied().collect();
-        symbols.sort();
-        symbols.dedup();
-        let (a, b) = (self.with_symbols(&symbols), other.with_symbols(&symbols));
+        let (columns, has_other) = self.common_columns(other);
+        let (a, b) = (
+            self.with_columns(&columns, has_other),
+            other.with_columns(&columns, has_other),
+        );
 
         let start = (Automaton::START, Automaton::START);
         let mut number: HashMap<(usize, usize), usize> = HashMap::from([(start, 0)]);
@@ -166,11 +246,7 @@ impl Automaton {
                 Combine::Minus => a.accepting[p] && !b.accepting[q],
             })
             .collect();
-        Automaton {
-            symbols,
-            transitions,
-            accepting,
-        }
+        Automaton::with_parts(self.alphabet, columns, has_other, transitions, accepting)
     }
 
     /// The number of states, the dead state included. Never 0: there is
@@ -196,7 +272,7 @@ impl Automaton {
     pub fn minimized(&self) -> Automaton {
         let n = self.len();
         let k = self.transitions.first().map_or(0, |row| row.len());
-        // predecessors[c][t] = states that go to t with symbols[c]
+        // predecessors[c][t] = states that go to t with column c
         let mut predecessors = vec![vec![Vec::new(); n]; k];
         for (state, row) in self.transitions.iter().enumerate() {
             for (c, &target) in row.iter().enumerate() {
@@ -313,9 +389,9 @@ impl Automaton {
             .map(|&b| self.accepting[blocks[b][0]])
             .collect();
         Automaton {
-            symbols: self.symbols.clone(),
             transitions,
             accepting,
+            ..self.clone_shape()
         }
     }
 
@@ -363,7 +439,7 @@ impl Automaton {
             let mut stack = vec![(root, 0)];
             mark[root] = 1;
             while let Some(&mut (state, ref mut next_index)) = stack.last_mut() {
-                if *next_index < self.symbols.len() {
+                if *next_index < self.transitions[state].len() {
                     let target = self.transitions[state][*next_index];
                     *next_index += 1;
                     if !live[target] {
@@ -412,7 +488,9 @@ mod tests {
         // a(b|c)*: start, after a (accepting), after b or c (accepting),
         // possibly split by the NFA labels, plus the dead state
         let a = automaton("a(b|c)*");
-        assert_eq!(a.symbols, b"abc");
+        let singles: Vec<CharSet> = "abc".chars().map(CharSet::single).collect();
+        assert_eq!(a.columns[..3], singles);
+        assert!(a.other && a.columns.len() == 4);
         assert!(!a.accepting[Automaton::START]);
         let after_a = a.transitions[Automaton::START][0];
         assert!(a.accepting[after_a]);
@@ -444,16 +522,8 @@ mod tests {
         assert!(!automaton("abc").is_infinite());
     }
 
-    /// Runs `automaton` on `input`; characters outside its symbols reject
     fn accepts(automaton: &Automaton, input: &str) -> bool {
-        let mut state = Automaton::START;
-        for byte in input.bytes() {
-            match automaton.symbols.iter().position(|&s| s == byte) {
-                Some(c) => state = automaton.transitions[state][c],
-                None => return false,
-            }
-        }
-        automaton.accepting[state]
+        automaton.accepts(input)
     }
 
     #[test]

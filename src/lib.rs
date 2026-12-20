@@ -51,8 +51,10 @@
 //! assert!(difference.accepted_by_first);
 //! ```
 //!
-//! Everything is ASCII only: regexes and strings with other characters are
-//! rejected with an error.
+//! The alphabet is ASCII by default: regexes and strings with other
+//! characters are rejected with an error. With [`Alphabet::Unicode`] (in
+//! [`Options`]) strings are made of any Unicode characters, and `.`,
+//! `[^…]` and complements are taken over all of them.
 
 mod ast;
 mod automaton;
@@ -63,6 +65,7 @@ pub mod language;
 mod natural;
 mod nfa;
 mod nfa_fragment;
+mod options;
 mod parser;
 mod regex;
 mod scanner;
@@ -72,8 +75,8 @@ mod tokens;
 pub use crate::automaton::{Automaton, Combine};
 pub use crate::charset::CharSet;
 pub use crate::natural::Natural;
+pub use crate::options::{Alphabet, Options, Syntax};
 pub use crate::regex::Regex;
-pub use crate::scanner::Syntax;
 pub use crate::tokens::{Token, TokenType};
 
 /// The deepest nesting of parentheses a regex may have
@@ -83,14 +86,14 @@ pub const MAX_DEPTH: usize = parser::Parser::MAX_DEPTH;
 /// first invalid one (for `kleene-re -t`).
 ///
 /// ```
-/// use kleene_re::{tokens, Syntax};
+/// use kleene_re::{tokens, Options};
 ///
-/// let shown: Vec<String> = tokens("a*", Syntax::Classic)
+/// let shown: Vec<String> = tokens("a*", Options::default())
 ///     .iter()
 ///     .map(|token| token.to_string())
 ///     .collect();
 /// assert_eq!(shown, ["Token(Char, a)", "Token(Star, *)"]);
 /// ```
-pub fn tokens(regex: &str, syntax: Syntax) -> Vec<Token> {
-    parser::Parser::new(scanner::Scanner::with_syntax(regex.to_string(), syntax)).tokens()
+pub fn tokens(regex: &str, options: Options) -> Vec<Token> {
+    parser::Parser::new(scanner::Scanner::with_options(regex.to_string(), options)).tokens()
 }

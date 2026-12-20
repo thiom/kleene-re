@@ -1,6 +1,6 @@
 use clap::{crate_version, App, Arg};
 use kleene_re::to_regex::{self, ToRegexError};
-use kleene_re::{graph, language, Automaton, Combine, Regex, Syntax, MAX_DEPTH};
+use kleene_re::{graph, language, Alphabet, Automaton, Combine, Options, Regex, Syntax, MAX_DEPTH};
 use std::error::Error;
 use std::io::{self, stdin, stdout, BufRead, IsTerminal, Write};
 
@@ -11,6 +11,10 @@ type MyResult<T> = Result<T, Box<dyn Error>>;
 const EXIT_OK: i32 = 0;
 const EXIT_NO: i32 = 1;
 const EXIT_ERROR: i32 = 2;
+
+/// The error for a non-ASCII regex without -U
+const NOT_ASCII: &str =
+    "Regular expression must contain valid ASCII characters only (-U allows Unicode).";
 
 #[derive(Debug)]
 pub struct Config {
@@ -41,6 +45,8 @@ pub struct Config {
     filter: bool,
     /// Read every regex in the extended syntax (-E)
     extended: bool,
+    /// Strings are made of Unicode characters, not only ASCII (-U)
+    unicode: bool,
     /// Let every regex match anywhere inside a string (-S)
     search: bool,
 }
@@ -53,11 +59,20 @@ enum Count {
 }
 
 impl Config {
-    fn syntax(&self) -> Syntax {
-        if self.extended {
-            Syntax::Extended
-        } else {
-            Syntax::Classic
+    /// How every regex is read: -E, -S and -U
+    fn options(&self) -> Options {
+        Options {
+            syntax: if self.extended {
+                Syntax::Extended
+            } else {
+                Syntax::Classic
+            },
+            search: self.search,
+            alphabet: if self.unicode {
+                Alphabet::Unicode
+            } else {
+                Alphabet::Ascii
+            },
         }
     }
 
@@ -92,27 +107,37 @@ impl Config {
 
     /// Compiles one of the regexes with the -E and -S settings
     fn compile(&self, text: &str) -> Result<Regex, String> {
-        Regex::with_options(text, self.syntax(), self.search)
+        Regex::with_options(text, self.options())
     }
 }
 
 /// Anything that can answer whether a string is in a language
 trait Matcher {
     fn matches(&self, string: &str) -> Result<bool, String>;
+    /// The characters strings may have
+    fn alphabet(&self) -> Alphabet;
 }
 
 impl Matcher for Regex {
     fn matches(&self, string: &str) -> Result<bool, String> {
         Regex::matches(self, string)
     }
+
+    fn alphabet(&self) -> Alphabet {
+        Regex::alphabet(self)
+    }
 }
 
 impl Matcher for Automaton {
     fn matches(&self, string: &str) -> Result<bool, String> {
-        if !string.is_ascii() {
+        if !Automaton::alphabet(self).allows(string) {
             return Err("Input string was not ascii".to_string());
         }
-        Ok(self.accepts(string.as_bytes()))
+        Ok(self.accepts(string))
+    }
+
+    fn alphabet(&self) -> Alphabet {
+        Automaton::alphabet(self)
     }
 }
 
@@ -225,7 +250,10 @@ fn get_args() -> MyResult<Config> {
                 .long("not")
                 .takes_value(false)
                 .conflicts_with("print_tokens")
-                .help("Language operation: every ASCII string that REGEX does not accept"),
+                .help(
+                    "Language operation: every string that REGEX does not accept (over ASCII, \
+                     or Unicode with -U)",
+                ),
         )
         .arg(
             Arg::with_name("empty")
@@ -297,6 +325,16 @@ fn get_args() -> MyResult<Config> {
                 ),
         )
         .arg(
+            Arg::with_name("unicode")
+                .short("U")
+                .long("unicode")
+                .takes_value(false)
+                .help(
+                    "Strings are made of Unicode characters, not only ASCII: regexes and input \
+                     may use any character, and . [^a] --not --count cover all of Unicode",
+                ),
+        )
+        .arg(
             Arg::with_name("search")
                 .short("S")
                 .long("search")
@@ -322,10 +360,11 @@ fn get_args() -> MyResult<Config> {
              a*     zero or more a     (ab)   group\n    \
              ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
              EXTENDED SYNTAX (-E):\n    \
-             .      any ASCII character      a+      one or more a\n    \
+             .      any character            a+      one or more a\n    \
              [a-z]  one of a..z              a?      a or nothing\n    \
              [^ab]  any character but a, b   a{2,5}  2 to 5 a's (also {2} {2,} {,5})\n    \
              \\. \\[ \\] \\+ \\? \\{ \\}  the characters themselves\n\n\
+             Characters are ASCII; with -U, any Unicode characters.\n\
              The whole string must match; with -S, any part of it. In a terminal, two empty lines in a row\n\
              or Ctrl-D end the program; piped input is read to the end.\n\n\
              LANGUAGE OPERATIONS:\n    \
@@ -384,6 +423,7 @@ fn get_args() -> MyResult<Config> {
         to_regex: matches.is_present("to_regex"),
         filter: matches.is_present("filter"),
         extended: matches.is_present("extended"),
+        unicode: matches.is_present("unicode"),
         search: matches.is_present("search"),
     })
 }
@@ -399,13 +439,12 @@ fn values(matches: &clap::ArgMatches, name: &str) -> Vec<String> {
 fn run(config: Config) -> MyResult<i32> {
     let mut out = stdout();
 
-    // Checked before every mode: tokens hold one byte, so non-ASCII
-    // characters would be truncated by the token dump too
-    if !config.regex.is_ascii() {
-        return Err("Regular expression must contain valid ASCII characters only.".into());
+    // Checked before every mode, the token dump included
+    if !config.options().alphabet.allows(&config.regex) {
+        return Err(NOT_ASCII.into());
     };
     if config.print_tokens {
-        for token in kleene_re::tokens(&config.regex, config.syntax()) {
+        for token in kleene_re::tokens(&config.regex, config.options()) {
             writeln!(out, "{}", token)?;
         }
         return Ok(EXIT_OK);
@@ -428,7 +467,7 @@ fn run(config: Config) -> MyResult<i32> {
     }
     if config.to_regex {
         let language = language_of(&config, &regex)?;
-        return match to_regex::to_regex(&language, config.syntax()) {
+        return match to_regex::to_regex(&language, config.options().syntax) {
             Ok(text) => {
                 writeln!(out, "{}", text)?;
                 Ok(EXIT_OK)
@@ -478,10 +517,7 @@ fn run(config: Config) -> MyResult<i32> {
                         .into(),
                 )
             }
-            "nfa" => (
-                graph::nfa_graph(&config.regex, config.syntax(), config.search)?,
-                "NFA",
-            ),
+            "nfa" => (graph::nfa_graph(&config.regex, config.options())?, "NFA"),
             "dfa" => (graph::dfa_graph(&language_of(&config, &regex)?), "DFA"),
             _ => (
                 graph::dfa_graph(&language_of(&config, &regex)?.minimized()),
@@ -528,12 +564,8 @@ fn run(config: Config) -> MyResult<i32> {
 
 /// Compiles a regex given to an option; errors name the option
 fn compile(config: &Config, text: &str, option: &str) -> MyResult<Regex> {
-    if !text.is_ascii() {
-        return Err(format!(
-            "{}: Regular expression must contain valid ASCII characters only.",
-            option
-        )
-        .into());
+    if !config.options().alphabet.allows(text) {
+        return Err(format!("{}: {}", option, NOT_ASCII).into());
     }
     Ok(config
         .compile(text)
@@ -580,7 +612,7 @@ fn check_empty(language: &Automaton, out: &mut impl Write) -> MyResult<i32> {
 fn print_stats(config: &Config, dfa: &Automaton, out: &mut impl Write) -> MyResult<i32> {
     let minimal = dfa.minimized();
     if !config.combined() {
-        let nfa_states = graph::nfa_graph(&config.regex, config.syntax(), config.search)?.states;
+        let nfa_states = graph::nfa_graph(&config.regex, config.options())?.states;
         writeln!(out, "NFA:          {}", nfa_states)?;
     }
     writeln!(
@@ -647,14 +679,24 @@ fn compare(language: &Automaton, other: &Automaton, out: &mut impl Write) -> MyR
     }
 }
 
+/// How `read_line` went
+#[derive(PartialEq)]
+enum Line {
+    /// The end of the input: there is no line
+    End,
+    /// A line, in `line`
+    Read,
+    /// A line that is not valid UTF-8, so it is no string at all
+    Invalid,
+}
+
 /// Reads one line from `input` into `line`, without its line ending (\n or
-/// \r\n). Returns false at the end of input. Invalid UTF-8 bytes become
-/// U+FFFD, which is not ASCII, so such a line is never in a language
-fn read_line(input: &mut impl BufRead, raw: &mut Vec<u8>, line: &mut String) -> io::Result<bool> {
+/// \r\n); `raw` gets its bytes as they were read
+fn read_line(input: &mut impl BufRead, raw: &mut Vec<u8>, line: &mut String) -> io::Result<Line> {
     raw.clear();
     // Read raw bytes: read_line() fails on invalid UTF-8
     if input.read_until(b'\n', raw)? == 0 {
-        return Ok(false);
+        return Ok(Line::End);
     }
     let mut end = raw.len();
     if raw[..end].ends_with(b"\n") {
@@ -664,14 +706,27 @@ fn read_line(input: &mut impl BufRead, raw: &mut Vec<u8>, line: &mut String) -> 
         end -= 1;
     }
     line.clear();
-    line.push_str(&String::from_utf8_lossy(&raw[..end]));
-    Ok(true)
+    match std::str::from_utf8(&raw[..end]) {
+        Ok(text) => {
+            line.push_str(text);
+            Ok(Line::Read)
+        }
+        Err(_) => Ok(Line::Invalid),
+    }
+}
+
+/// The warning for a line that is not a string over the alphabet
+fn not_a_string(alphabet: Alphabet) -> &'static str {
+    match alphabet {
+        Alphabet::Ascii => "The string must contain valid ASCII characters only. Try again",
+        Alphabet::Unicode => "The string must be valid UTF-8. Try again",
+    }
 }
 
 /// --filter: writes each line of `input` that is in the language to `out`,
-/// unchanged, like `grep -x`. Lines that are not ASCII are not in any
-/// language, so they are left out without a warning. Returns whether any
-/// line was written
+/// unchanged, like `grep -x`. Lines with characters outside the alphabet
+/// (or that are not valid UTF-8) are not in any language, so they are left
+/// out without a warning. Returns whether any line was written
 fn filter_lines(
     matcher: &dyn Matcher,
     input: &mut impl BufRead,
@@ -680,7 +735,12 @@ fn filter_lines(
     let mut raw = Vec::new();
     let mut line = String::new();
     let mut printed = false;
-    while read_line(input, &mut raw, &mut line)? {
+    loop {
+        match read_line(input, &mut raw, &mut line)? {
+            Line::End => break,
+            Line::Invalid => continue,
+            Line::Read => {}
+        }
         if let Ok(true) = matcher.matches(&line) {
             out.write_all(&raw)?;
             // The last line may have no line ending
@@ -724,12 +784,12 @@ fn test_strings(
         }
         // End of input (Ctrl-D, or the end of piped input): there is no
         // string to test. An empty line is still read as "\n", so it is
-        // tested as "". A line with invalid UTF-8 gets the usual non-ASCII
-        // warning below
-        if !read_line(input, &mut raw, &mut string)? {
+        // tested as "". A line with invalid UTF-8 gets a warning instead
+        let read = read_line(input, &mut raw, &mut string)?;
+        if read == Line::End {
             break;
         }
-        if string.is_empty() {
+        if read == Line::Read && string.is_empty() {
             empty_strings += 1;
         } else {
             empty_strings = 0;
@@ -738,11 +798,15 @@ fn test_strings(
             break;
         }
 
-        match matcher.matches(&string) {
+        let answer = match read {
+            Line::Invalid => Err(()),
+            _ => matcher.matches(&string).map_err(|_| ()),
+        };
+        match answer {
             Ok(true) => writeln!(out, "ACCEPT")?,
             Ok(false) => writeln!(out, "REJECT")?,
             // A warning, not an answer: stdout only gets answers
-            Err(_) => eprintln!("The string must contain valid ASCII characters only. Try again"),
+            Err(()) => eprintln!("{}", not_a_string(matcher.alphabet())),
         }
     }
     Ok(())
@@ -846,6 +910,7 @@ mod tests {
             to_regex: false,
             filter: false,
             extended: false,
+            unicode: false,
             search: false,
         }
     }
@@ -886,14 +951,14 @@ mod tests {
             false,
         );
         let language = language_of(&c, &Regex::new(&c.regex).unwrap()).unwrap();
-        assert!(language.accepts(b"ab"));
-        assert!(!language.accepts(b"ac")); // has c
-        assert!(!language.accepts(b"bb")); // no a
-                                           // --not applies to REGEX only, before the other operations
+        assert!(language.accepts("ab"));
+        assert!(!language.accepts("ac")); // has c
+        assert!(!language.accepts("bb")); // no a
+                                          // --not applies to REGEX only, before the other operations
         let c = config("a", &["(a|b)*"], &[], true);
         let language = language_of(&c, &Regex::new(&c.regex).unwrap()).unwrap();
-        assert!(language.accepts(b"b") && language.accepts(b"aa") && language.accepts(b""));
-        assert!(!language.accepts(b"a") && !language.accepts(b"c"));
+        assert!(language.accepts("b") && language.accepts("aa") && language.accepts(""));
+        assert!(!language.accepts("a") && !language.accepts("c"));
     }
 
     #[test]

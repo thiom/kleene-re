@@ -33,7 +33,8 @@ into a regex (section 9). With `--filter` (`-x`) the program works like
 leaves out the rest (section 5.1).
 
 Only the three fundamental operators (union, concatenation and Kleene star)
-plus grouping are supported, and only ASCII input is accepted. With `-E`
+plus grouping are supported, and strings are made of ASCII characters
+unless `-U` makes the alphabet all of Unicode (section 6.7). With `-E`
 the parser also accepts the shorthands `.`, `[a-z]`, `[^ab]`, `+`, `?` and
 `{n,m}`, which it writes out with the three operators as it reads them
 (section 6.5). A string is accepted only if the **whole** string matches;
@@ -79,14 +80,16 @@ src/
                           uses only the library's public API
   regex.rs                Regex: public facade, compiles a regex and matches strings
   tokens.rs               TokenType and Token
-  charset.rs              CharSet: a set of ASCII characters as a u128, written as a class
+  options.rs              Options: syntax (-E), searching (-S) and alphabet (-U)
+  charset.rs              Alphabet and CharSet: sets of characters as sorted ranges,
+                          written as a class; the groups an automaton's columns use
   scanner.rs              Scanner: regex text → tokens (handles \ escapes;
                           classes and counts in the extended syntax)
   parser.rs               Parser: recursive-descent parser, tokens → AST → NFA
   ast.rs                  Node (AST) and Counter; Thompson construction (to_fragment)
   nfa_fragment.rs         NFAFragment: partial automaton used while building the NFA
   nfa.rs                  NFA: ε-closure and conversion to DFA
-  automaton.rs            Automaton: a complete DFA over ASCII, explicitly;
+  automaton.rs            Automaton: a complete DFA over the alphabet, explicitly;
                           minimisation (Hopcroft), complement, product
   language.rs             language operations: equivalence (--equiv),
                           shortest strings (--examples)
@@ -179,13 +182,13 @@ which depends on the library. The library's public API is small:
 
 | Item | What it is |
 | --- | --- |
-| `Regex` | `new`, `with_syntax`, `with_options` (syntax and searching) compile; `matches` answers for one string |
-| `Syntax` | `Classic` or `Extended` |
+| `Regex` | `new`, `with_syntax`, `with_options` compile; `matches` answers for one string; `alphabet` |
+| `Options`, `Syntax`, `Alphabet` | How a regex is read: `Classic` or `Extended` syntax, searching, `Ascii` or `Unicode` |
 | `Automaton`, `Combine` | The complete DFA of a regex: `new`, `accepts`, `complement`, `product`, `minimized`, `len`, `dead_states`, `is_infinite` |
 | `language` | `shortest_strings`, `shortest_difference` (`Difference`), `count_strings`, `count_all_strings` (`Natural`) |
 | `graph` | `nfa_graph`, `dfa_graph` (`Graph`), `to_dot`, `to_mermaid` |
 | `to_regex` | `to_regex`, `ToRegexError`, `MAX_LENGTH` |
-| `tokens`, `Token`, `TokenType`, `CharSet`, `MAX_DEPTH` | The token dump of `-t` and the nesting limit |
+| `tokens`, `Token`, `TokenType`, `CharSet`, `MAX_DEPTH` | The token dump of `-t`, the character sets of classes, and the nesting limit |
 
 The pipeline itself (scanner, parser, AST, NFA, DFA) stays private, and so
 do the fields of `Automaton` and helpers such as `with_symbols`: they can
@@ -202,7 +205,7 @@ flowchart TB
 
     subgraph bin["kleene-re package [Containers: kleene_re library + kleene-re binary]"]
         direction TB
-        cli["<b>CLI</b><br/><i>[Component: main.rs, the binary]</i><br/><br/>uses only the public API (lib.rs):<br/>clap arguments, ASCII check,<br/>read–match loop, filter, exit rule"]
+        cli["<b>CLI</b><br/><i>[Component: main.rs, the binary]</i><br/><br/>uses only the public API (lib.rs):<br/>clap arguments, alphabet check,<br/>read–match loop, filter, exit rule"]
         facade["<b>Regex</b><br/><i>[Component: regex.rs]</i><br/><br/>Facade: new() compiles,<br/>matches() runs a string"]
 
         subgraph front["Front end: syntax"]
@@ -217,7 +220,7 @@ flowchart TB
             ast["<b>AST</b><br/><i>[ast.rs]</i><br/><br/>Node, Counter,<br/>Thompson construction"]
             frag["<b>NFAFragment</b><br/><i>[nfa_fragment.rs]</i><br/><br/>Partial automaton,<br/>transition table"]
             nfa["<b>NFA</b><br/><i>[nfa.rs]</i><br/><br/>ε-closure,<br/>to_dfa()"]
-            dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy, cached subset states,<br/>runs input bytes"]
+            dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy, cached subset states,<br/>runs input characters"]
         end
 
         lang["<b>Language operations</b><br/><i>[Component: language.rs]</i><br/><br/>shortest_difference(),<br/>shortest_strings()"]
@@ -260,10 +263,10 @@ flowchart TB
 
 | Component | Responsibility | Knows about |
 | --- | --- | --- |
-| CLI (`main.rs`) | Parse arguments, build the combined language for `--and`/`--minus`/`--not` (`language_of`), reject non-ASCII regexes, prompt and read lines, print the verdict (or, with `--filter`, the matching lines), stop at end of input (or, in a terminal, after two empty lines); for `--equiv`, print the comparison; set the exit status | `Regex`, `language`, and `Scanner` + `Parser` for `-t` |
+| CLI (`main.rs`) | Parse arguments, build the combined language for `--and`/`--minus`/`--not` (`language_of`), reject regexes outside the alphabet (non-ASCII without `-U`), prompt and read lines, print the verdict (or, with `--filter`, the matching lines), stop at end of input (or, in a terminal, after two empty lines); for `--equiv`, print the comparison; set the exit status | `Regex`, `language`, and `Scanner` + `Parser` for `-t` |
 | `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
 | `Scanner` | Turn characters into tokens; a backslash makes the next character a literal. In the extended syntax, read a whole class or count as one token | `Token`, `CharSet` |
-| `charset` | A set of ASCII characters (`CharSet`, one bit per character) and how to write it as a class | — |
+| `charset`, `options` | `Alphabet` (ASCII or Unicode); `CharSet`, a set of characters as sorted ranges, with the set operations, display order and how to write it as a class; `groups`, the partition into characters that behave the same; `Options` (syntax, searching, alphabet) | — |
 | `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
 | AST (`Node`, `Counter`) | Represent the expression as a tree; write out `+`, `?` and `{n,m}` (`repeat`); turn each node into an NFA fragment (Thompson construction) | `NFAFragment`, `CharSet` |
 | `NFAFragment` | Mutable automaton under construction: start state, accept states, transition table | `NFA` |
@@ -273,7 +276,7 @@ flowchart TB
 | `to_regex` | A regex for a language: state elimination on the minimal DFA with simplifying expression constructors, printing with minimal parentheses and escapes, in the classic or the extended syntax; refuses empty languages, "other" characters (classic syntax only), and results over a million characters or nested too deeply | `Automaton`, `Parser` (nesting limit), `CharSet` |
 | `Natural` | Natural numbers of any size (base-10⁹ limbs) with the two operations counting needs: `add_scaled` and printing | — |
 | `graph` | Turn the NFA (from the parser's fragment) or the DFA (from `Automaton`) into a drawable `Graph`, and print it as Graphviz DOT or Mermaid | `Parser`, `NFAFragment`, `Automaton` |
-| `Automaton` | A complete DFA over all ASCII characters as an explicit table (a column per character of the regexes plus one for all other characters), numbered 0..; live states, finiteness, "accepts in exactly k steps"; the minimal DFA (Hopcroft); complement and product (intersection, difference) | `Regex`, `DFA` |
+| `Automaton` | A complete DFA over the whole alphabet as an explicit table (a column per group of characters that behave the same: for a classic regex, per character plus one for all other characters), numbered 0..; live states, finiteness, "accepts in exactly k steps"; the minimal DFA (Hopcroft); complement and product (intersection, difference) | `Regex`, `DFA` |
 
 ### 4.4 Level 4: Code
 
@@ -312,7 +315,7 @@ classDiagram
 
     class Token {
         +type_: TokenType
-        +value: u8
+        +value: char
     }
 
     class Scanner {
@@ -351,7 +354,7 @@ classDiagram
     class Node {
         <<enumeration>>
         Empty
-        Character(character: u8)
+        Character(character: char)
         Class(CharSet)
         Union(Vec~Node~)
         Concat(Vec~Node~)
@@ -485,9 +488,11 @@ classDiagram
     }
 
     class Automaton {
-        +symbols: Vec~u8~
-        +transitions: Vec~Vec~usize~~
-        +accepting: Vec~bool~
+        -alphabet: Alphabet
+        -columns: Vec~CharSet~
+        -other: bool
+        -transitions: Vec~Vec~usize~~
+        -accepting: Vec~bool~
         +new(regex) Automaton
         +len() usize
         +live() Vec~bool~
@@ -495,9 +500,10 @@ classDiagram
         +accept_in_one_more_step(previous) Vec~bool~
         +minimized() Automaton
         +dead_states() usize
-        +column_of(character) usize
-        +accepts(input) bool
-        +with_symbols(symbols) Automaton
+        -column_of(character) Option~usize~
+        +accepts(input: &str) bool
+        -with_columns(columns, other) Automaton
+        -common_columns(other) Vec~CharSet~
         +complement() Automaton
         +product(other, combine) Automaton
     }
@@ -505,9 +511,9 @@ classDiagram
     class Recognizer {
         -dfa: &DFA
         -current_state: StateId
-        -make_transition(character: u8)
+        -make_transition(character: char)
         -is_accept_state() bool
-        +accepts(input: &[u8]) bool
+        +accepts(input: &str) bool
     }
 
     Config ..> Regex : main() uses
@@ -545,9 +551,8 @@ The function-typed fields have these exact signatures:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `NFAFragment.transitions` | `HashMap<(i32, Option<u8>), HashSet<i32>>` | `(state, symbol)` → target states; `None` = ε |
-| `NFA.transitions` | `Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String>>` | Closure that owns the fragment's table; `Err` = no transition |
-| `DFA.transitions` | `Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32>>` | Closure that owns the `NFA`; computes the next DFA state on demand |
+| `NFAFragment.transitions`, `NFA.transitions` | `HashMap<i32, Vec<(Label, i32)>>` | state → its transitions; a `Label` is `Epsilon`, one `Char` or a `Set` (`CharSet`), so a `.` over Unicode is one edge, not a million. The NFA takes over the fragment's table as it is |
+| `DFA.transitions` | `Box<dyn Fn(HashSet<i32>, char) -> HashSet<i32> + Send>` | Closure that owns the `NFA`; computes the next DFA state on demand |
 | `DFA.cache` | `RefCell<Cache>` | DFA states numbered as they are discovered (`StateId = usize`) and the transitions computed so far |
 
 Ownership moves along the pipeline: `to_nfa(self)` moves the fragment's table
@@ -682,12 +687,12 @@ sequenceDiagram
     participant DFA
     participant NFA
 
-    alt input is not ASCII
+    alt input has characters outside the alphabet (non-ASCII without -U)
         Regex-->>Regex: Err("Input string was not ascii")
-    else ASCII
+    else in the alphabet
         Regex->>Rec: dfa.recognizer() — current = start state id
-        Regex->>Rec: accepts(input bytes)
-        loop for each byte c
+        Regex->>Rec: accepts(input)
+        loop for each character c
             Rec->>DFA: next_state(current, c)
             alt (current, c) in cache
                 DFA-->>Rec: cached next state id
@@ -723,7 +728,7 @@ sequenceDiagram
 | `.` `+` `?` | `Dot`, `Plus`, `Question` | Only with `-E` (section 6.5); otherwise `Char` |
 | `[` … `]` | `Class(set)` | Only with `-E`: the whole class is one token, holding its characters as a `CharSet` |
 | `{n,m}` | `Repeat { min, max }` | Only with `-E`: the whole count is one token |
-| anything else | `Char` | Including spaces; value stored as one byte (`u8`) |
+| anything else | `Char` | Including spaces; the value is a `char`, so with `-U` any Unicode character |
 | end of input | `EOF` | Value `0xff`; not printed by `-t` |
 | — | `NoOp` | Only the parser's initial placeholder before the first `advance()` |
 
@@ -847,8 +852,8 @@ empty string. ε can be written in several ways:
 | `(Hello)( world\|)!` | `{"Hello!", "Hello world!"}` |
 | `""` (empty regex) | `{""}` |
 
-No input byte is reserved for ε, so every ASCII byte, NUL included, is an
-ordinary character.
+No character is reserved for ε, so every character, NUL included, is an
+ordinary one.
 
 ### 6.5 Extended syntax (`-E`)
 
@@ -858,11 +863,11 @@ three operators as before, so the extended syntax adds no new kind of
 automaton:
 
 * **Classes are one token.** `.`, `[abc]`, `[a-z]` and `[^ab]` become a
-  `Class` token holding a `CharSet`, a `u128` with one bit per ASCII
-  character (`charset.rs`); `.` and `[^…]` are taken over all 128
-  characters, like `--not`. The AST gets a `Node::Class(set)`, whose NFA
-  fragment is the same two states as a single character, with one
-  transition for each character of the set.
+  `Class` token holding a `CharSet`, the characters as sorted ranges
+  (`charset.rs`); `.` and `[^…]` are taken over the whole alphabet (128
+  characters, or all of Unicode with `-U`), like `--not`. The AST gets a
+  `Node::Class(set)`, whose NFA fragment is the same two states as a single
+  character, with one transition labelled with the whole set.
 * **Repetition is written out** (`Node::repeat`) as the parser meets it,
   one operator after another, left to right:
 
@@ -927,6 +932,56 @@ the Thompson construction. Nothing after the parser knows about searching:
 
 There are no match positions: the answer is only whether the string
 contains a match.
+
+### 6.7 The alphabet (`-U`)
+
+Every regex, string and language is over an **alphabet** Σ (`Alphabet`):
+ASCII, 128 characters, by default, or with `-U` all 1,112,064 Unicode
+characters (scalar values: every code point except the surrogates). The
+alphabet is part of `Options`, next to the syntax and searching, and the
+whole engine works on `char`; only these things depend on it:
+
+| What | ASCII (default) | Unicode (`-U`) |
+| --- | --- | --- |
+| Regexes and strings | Non-ASCII is an error | Any character; a line that is not valid UTF-8 is refused |
+| `.` and `[^…]` | Any of the 128 | Any of the 1,112,064 |
+| `--not` | Strings over ASCII | Strings over Unicode |
+| `--count` | Weights up to 128 | Weights up to 1,112,064 |
+| Listing order | Printable, then control characters | Printable ASCII, other non-control characters, control characters |
+
+Three things make a million-character alphabet affordable:
+
+* **Character sets as ranges.** `CharSet` keeps sorted, disjoint ranges of
+  characters, numbered without the surrogate gap so that the size of a set
+  is the sum of its range lengths. `.` over Unicode is the single range
+  U+0000..U+10FFFF.
+* **One NFA edge per set.** A transition is labelled `Char(c)` for a single
+  character (no allocation, the common case) or `Set(set)` for a class,
+  checked with a binary search; the lazy DFA steps on one character at a
+  time and caches `(state, char)`, so it only ever sees the characters the
+  input has.
+* **Columns per group.** The complete `Automaton` has one column per group
+  of characters that behave the same (section 9), so "every character
+  except `a`" is one column, not 1,112,063. Listing strings (section 9.2)
+  takes the characters of a step one at a time in display order, so `-U
+  -E .. -n 100000` lists 100,000 strings without ever walking through all
+  of Unicode.
+
+Positions in error messages count characters, not bytes, so the pointer
+stands under the right character in `ää|*`.
+
+The change to `char` was measured against the previous version on the same
+inputs (release build): filtering 2 million lines 0.36 s before and 0.35 s
+after, `--stats` for "the 16th character from the end" 1.31 s and 1.03 s,
+and compiling a million-character regex 0.73 s before and 0.57 s after,
+once single characters got their own edge label; the first version, with
+a character set allocated for every character, took 1.46 s.
+
+While rewriting `is_infinite` for the new columns, a bug showed up: it
+followed only the columns of characters the regex mentions, never "other".
+A language whose only cycle reads "any other character" was taken to be
+finite, so `'()' --not -c all` (every non-empty string) printed 16512
+instead of `infinite`. It now follows every column.
 
 ## 7. NFA construction (Thompson)
 
@@ -1093,8 +1148,8 @@ stateDiagram-v2
 ### 8.3 Recognizer (`dfa.rs`)
 
 `DFA::recognizer()` creates a fresh `Recognizer` borrowing the DFA, with
-`current_state` set to the start state id. `accepts(&[u8])` makes one cached
-transition per byte, stops early in the dead state and checks whether the
+`current_state` set to the start state id. `accepts(&str)` makes one cached
+transition per character (the cache is keyed by `(state, char)`), stops early in the dead state and checks whether the
 final state accepts. A new recognizer is created for every input string, so
 matches are independent. `matches` takes `&self`: the only thing that
 changes between strings is the DFA cache, and it only ever grows with
@@ -1108,32 +1163,36 @@ combined. All of these work on an **`Automaton`** (`automaton.rs`): a
 complete DFA, explored completely and stored as a table, states numbered
 0.. breadth-first with 0 the start.
 
-* **Columns.** A regex mentions only a few characters (`Regex::alphabet`,
-  collected from its `Char` tokens); every other character behaves the same,
-  leading to the dead state. So the table has one column per character in
-  `symbols` (ASCII order) plus one **"other"** column that stands for all
-  remaining ASCII characters (`column_of` maps a character to its column).
-  With `-E`, classes and `.` can make characters that the regex never
-  mentions on their own behave alike without leading to the dead state.
-  The rule is the same: characters that every character set of the regex
-  (single characters, classes, dots) contains together or not at all behave
-  alike. `shared_column` in `regex.rs` splits ASCII by each set in turn, and
-  the group containing NUL, or a larger one, becomes "other": for `a.*` that
-  is everything but `a`, so the table has 2 columns instead of 128.
-  In the classic syntax the group with NUL is exactly the characters the
-  regex does not mention (NUL cannot be typed in an argument), as before.
-  That keeps the table small (σ + 1 columns instead of 128) while the
-  automaton is still complete over **all of ASCII**, which the complement
-  needs (section 9.5). `Automaton::new` fills the "other" column by asking
-  the lazy DFA about any one character outside the regex.
-* **Dead states.** Because the automaton is complete over ASCII, almost
+* **Columns.** A regex mentions only a few characters; every other
+  character behaves the same, leading to the dead state. So the table has
+  one column per **group of characters that behave the same**, not one per
+  character. The groups (`charset::groups`, computed in `Regex::with_options`)
+  split the alphabet by every character set of the regex (single
+  characters, classes, dots): two characters are in the same group if
+  every set contains both or neither. For a classic regex that is one group
+  per character it mentions, sorted, plus one **"other"** group for all
+  remaining characters, which comes last. With `-E`, a class such as
+  `[a-z]` is one group, and `.` splits nothing: `a.*` has 2 columns, `a`
+  and everything else. The "other" group is the one containing NUL, or a
+  larger one; in the classic syntax that is exactly the characters the
+  regex does not mention (NUL cannot be typed in an argument).
+  That keeps the table small (σ + 1 columns, whether the alphabet has 128
+  characters or 1,112,064) while the automaton is still complete over **the
+  whole alphabet**, which the complement needs (section 9.5).
+  `Automaton::new` fills each column by asking the lazy DFA about its first
+  character; `column_of` finds a character's column by binary search over
+  the groups' ranges. Operations on two automata (product, equivalence)
+  first refine both to their common groups (`common_columns`: every
+  non-empty intersection of a group of one with a group of the other).
+* **Dead states.** Because the automaton is complete over the alphabet, almost
   every regex's DFA has a dead state, reached with a character the regex
   never uses. State counts include it (`--stats` marks it); drawings leave
   it out.
 * **Display order.** When strings are tried or listed, characters go in
-  *display order* (`display_key`): printable characters (space to `~`) in
-  ASCII order, then control characters. In plain ASCII order, every list of
-  a complement would start with a NUL character.
+  *display order* (`display_key`): printable ASCII (space to `~`), then the
+  other characters that are not control characters (with `-U`), then the
+  control characters. In plain code point order, every list of a complement
+  would start with a NUL character.
 
 ### 9.1 Equivalence (`--equiv`)
 
@@ -1330,8 +1389,8 @@ flowchart TB
   makes the algorithm O(n log n · σ) instead of O(n² · σ): a state is in a
   splitter at most log n times. Predecessor lists (`predecessors[c][t]`) give
   the states that go into a block in time proportional to their number.
-* The result is numbered **breadth-first from the start**, with symbols in
-  ASCII order. That makes the minimal DFA canonical: equivalent regexes over
+* The result is numbered **breadth-first from the start**, with the columns
+  in order. That makes the minimal DFA canonical: equivalent regexes over
   the same characters give *identical* automata, which the tests check
   (`(a|b)*` and `(a*b*)*`, `(ab)*a` and `a(ba)*`, …).
 * The input `Automaton` is complete (every state has a transition on every
@@ -1354,7 +1413,7 @@ The subset construction often leaves states that behave alike: `(a|b)*` gets
 3 live DFA states (start, after `a`, after `b`) where 1 is enough (plus the
 dead state in both). For `(a|b)*abb` the minimal DFA is the classic
 four-state example from Aho et al., *Compilers* ("the dragon book"), plus
-the dead state that ASCII completeness adds; `--graph min-dfa`, which leaves
+the dead state that completeness over the alphabet adds; `--graph min-dfa`, which leaves
 the dead state out, reproduces the textbook drawing exactly.
 
 ### 9.5 Combining languages (`--and`, `--minus`, `--not`, `--empty`)
@@ -1363,11 +1422,11 @@ Regular languages are closed under intersection, difference and
 complement, and on complete DFAs all three are simple:
 
 * **Complement** (`Automaton::complement`): swap accepting and rejecting
-  states. This is only correct because the automaton is complete over all of
-  ASCII (section 9): a missing transition would otherwise be a string that
-  neither the automaton nor its complement accepts. The complement is
-  therefore taken relative to all ASCII strings, which is what the program
-  reads.
+  states. This is only correct because the automaton is complete over the
+  whole alphabet (section 9): a missing transition would otherwise be a
+  string that neither the automaton nor its complement accepts. The
+  complement is therefore taken relative to all strings over the alphabet,
+  ASCII or (with `-U`) Unicode, which is what the program reads.
 * **Product** (`Automaton::product(other, combine)`): the states are pairs
   (state of one automaton, state of the other), both moved by the same
   character, built breadth-first from the start pair so only reachable pairs
@@ -1429,9 +1488,10 @@ characters in the language, by dynamic programming over the complete DFA:
 * count₀[s] is 1 if s is accepting, else 0: the empty string from s.
 * countₖ₊₁[s] = Σ over the columns c of weight(c) · countₖ[δ(s, c)]: a
   string of length k + 1 is a first character followed by a string of
-  length k. The weight of a column is how many characters it stands for: 1
-  for a character's own column, and all the rest for the "other" column, so
-  every ASCII character is counted (`column_weights`).
+  length k. The weight of a column is how many characters it stands for
+  (the size of its group: 1 for a character's own column, up to 1,112,063
+  for "other" with `-U`), so every character of the alphabet is counted
+  (`column_weights`).
 * The answer is countₙ[start].
 
 ```mermaid
@@ -1453,7 +1513,8 @@ and returns `None` for an infinite one (`is_infinite`), which `--count all`
 prints as `infinite`.
 
 **The numbers get large fast**: `(a|b)*` has 2ⁿ strings of length n, and a
-complement over ASCII up to 128ⁿ, which overflows even a `u128` at n = 19.
+complement over ASCII up to 128ⁿ, which overflows even a `u128` at n = 19
+(over Unicode, 1,112,064ⁿ).
 `natural.rs` therefore has a small arbitrary-size `Natural`: little-endian
 limbs in base 10⁹, so printing in decimal needs no division, and one
 operation, `add_scaled` (self += other × factor), which is all the
@@ -1552,14 +1613,14 @@ endings.
 | Situation | Where | What the user sees |
 | --- | --- | --- |
 | No regex argument, unknown flag, `-t` with `--equiv` | clap, `get_matches_safe` in `main.rs` | Usage message on stderr, exit code 2 |
-| Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only.` on stderr, exit code 2 |
+| Non-ASCII regex without `-U` (also with `-t`) | `main.rs`, before any mode runs | `Regular expression must contain valid ASCII characters only (-U allows Unicode).` on stderr, exit code 2 |
 | Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error at position N: <cause>` and a pointer into the regex (section 6.2) on stderr, exit code 2 |
 | More than 200 nested parentheses | `Parser::factor` | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` on stderr, exit code 2 |
 | Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 2 |
 | With `-E`: an unclosed class, a lone `]` or `}`, a malformed or too large count, a reversed range | `Scanner` returns an `Invalid` token and keeps the cause and position in `Scanner::error`; `Parser::syntax_error` reports them | `Parsing error at position N: <cause>` and the pointer, exit code 2 |
 | With `-E`: counts that would make the written-out regex larger than 10,000 positions | `Node::repeat`, reported by `Parser::star` | `Parsing error at position N: written out, the regex would have over 10000 positions (here …)`, exit code 2 |
 | Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again` on stderr; the loop continues with the next string. With `--filter` the line is just not printed |
-| Test string that is not valid UTF-8 (e.g. Latin-1 `ä`) | `main.rs` reads raw bytes; invalid bytes become U+FFFD, which `Regex::matches` rejects as non-ASCII | Same message as a non-ASCII test string; the loop continues |
+| Test string that is not valid UTF-8 (e.g. Latin-1 `ä`) | `main.rs` reads raw bytes and checks them (`read_line` returns `Line::Invalid`) | Without `-U` the same message as a non-ASCII test string, with `-U` `The string must be valid UTF-8. Try again`; the loop continues. With `--filter` the line is left out |
 | Read error on stdin | `main.rs` | The error on stderr, exit code 2 |
 | Any of the regex errors above in REGEX2 (`--equiv`) | `compare` in `main.rs` | The same message prefixed with `REGEX2: `, exit code 2 |
 | Any of the regex errors above in the regex of `--and` or `--minus` | `compile` in `main.rs` | The same message prefixed with `--and: ` or `--minus: `, exit code 2 |
@@ -1641,7 +1702,8 @@ strings (18,000 cases).
   counts are limited to 1000 and the written-out regex to 10,000 positions:
   at that size, `(.{100}){100}`, `--stats` takes about 2 s, since every
   position becomes a DFA state.
-* The complement (`--not`) is taken over all ASCII strings, and only REGEX
+* The complement (`--not`) is taken over all strings of the alphabet (ASCII,
+  or Unicode with `-U`), and only REGEX
   itself can be complemented: there is no way to complement the result of
   `--and` or `--minus`, or a part of a regex (that would need operators in
   the regex syntax, "extended regular expressions").
@@ -1655,12 +1717,12 @@ strings (18,000 cases).
 ## 13. Testing
 
 `cargo test` runs four kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (138 in the library, 12 in `main.rs`),
-end-to-end tests in `tests/cli.rs` (69 tests) that run the compiled
+`#[cfg(test)] mod tests` blocks (148 in the library, 12 in `main.rs`),
+end-to-end tests in `tests/cli.rs` (73 tests) that run the compiled
 `kleene-re` binary with `assert_cmd`, feed it stdin and check
-stdout/stderr, tests in `tests/library.rs` (4 tests) that use only the
+stdout/stderr, tests in `tests/library.rs` (5 tests) that use only the
 library's public API, as another crate would, and the examples in the
-library's documentation (6 doc tests).
+library's documentation (7 doc tests).
 
 | Module | Covers |
 | --- | --- |
@@ -1678,7 +1740,8 @@ library's documentation (6 doc tests).
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers. Extended syntax: classes and `.`, every repetition operator (also chained), the size limit, and which characters share a column. Searching: matches anywhere, ε matches everything, and no extra columns |
 | `main.rs` | The language description shown in the prompt; `language_of` combines in the documented order (`--not` before the others). `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; piped output is only the answers while a terminal also gets prompts; CRLF line endings. `filter_lines` prints matching lines unchanged (CRLF, empty lines, a last line without a newline) and reports whether it printed any; non-ASCII and invalid UTF-8 lines are left out even by a complement. The description mentions `-S` |
 | `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 2 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex, prints tokens for an ASCII one and nothing for an empty one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it; spaces at the ends of the regex, escaped or not, are kept; piped output is exactly one answer per line; unknown options exit with 2; `--equiv` prints `EQUIVALENT` (exit 0) or `NOT EQUIVALENT` and the shortest difference (exit 1), does not read stdin, accepts a REGEX2 that starts with `-`, names REGEX2 in its errors (exit 2) and cannot be combined with `-t`; `--examples` lists quoted strings, stops at the end of a finite language, rejects a bad N (exit 2), accepts 0 and cannot be combined with the other modes; `--graph` prints exact DOT by default and Mermaid with `--format mermaid`, shows ε in the NFA, does not read stdin, rejects unknown values, `--format` without `--graph` and other modes (exit 2), and reports regex errors; `--graph min-dfa` prints the minimal DFA; `--stats` prints exact counts with the dead state marked and cannot be combined with other modes; `--minus` changes the language for `--examples`, `--equiv` and testing strings; `--stats` of a combined language has no NFA line; `--and` (also repeated) and `--not` (printable characters first); `--empty` (exit 0 and 1); no `--graph nfa` for combined languages, but `other` in `--graph dfa`; `--and`/`--minus` errors name the option; no combination with `-t`; `--count` of a length (2¹⁰⁰, complements, Fibonacci) and `all` (finite, `infinite`, empty), and its argument checks; `--to-regex` output for combined languages, that it reads back as the same language with `--equiv`, and its three explained refusals; `--filter` prints the matching lines (also of a combined language), `--not` inverts it, no match exits with 1, and it cannot be combined with other modes; `-E` matches the shorthands, applies to `--equiv`, `--and` and `--minus` too, lets `--to-regex` write a complement (and the classic error points to it), shows extended tokens, and reports its errors with a pointer; without `-E` the shorthand characters are ordinary characters; `-S` matches anywhere in the line, with `--filter` prints the lines like `grep` (also with `--minus` and `--not`), and works with `--count`, `--equiv` and `--to-regex` |
-| `tests/library.rs` | The public API: matching in both syntaxes and with searching, errors, moving a `Regex` to another thread, language operations, minimisation, `to_regex`, graphs and tokens |
+| `tests/library.rs` | The public API: matching in both syntaxes and with searching, errors, moving a `Regex` to another thread, language operations, minimisation, `to_regex`, graphs and tokens, and Unicode options |
+| Unicode (`charset.rs`, `regex.rs`, `language.rs`, `to_regex.rs`, `graph.rs`, `tests/cli.rs`) | Set operations, the surrogate gap, display order, classes written short in either alphabet, the groups of characters; Unicode matching (`.` on any character, Greek ranges, escapes) and ASCII refusing it; error positions in characters; counts over Unicode (1,112,064, 1,112,063, 25), listing in display order and 100,000 strings of `..` without walking all of Unicode, differences only a non-ASCII character shows; `to_regex` over Unicode and a round trip on 200 random Unicode regexes and their complements; Unicode graph labels; `-U` in the CLI, invalid UTF-8 lines refused; a language without characters that is infinite |
 
 `gen_coverage.sh` builds with `RUSTFLAGS=-Cinstrument-coverage` in its own
 target directory (`target/coverage/`, so the normal build is kept), runs all
@@ -1715,8 +1778,18 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
   different matching algorithm, so it stays a question of membership and
   every mode works with it. It applies to every regex, like `grep`, so that
   `--minus` and `--not` mean "does not contain".
-* ASCII only, so every symbol is one byte (`u8`), which keeps tokens and
-  transitions simple and makes the transition table keys small.
+* The program started out ASCII only, with every symbol one byte (`u8`).
+  Unicode (`-U`) came later as a setting of the same engine rather than a
+  second engine or project: in theory only the alphabet Σ differs (128 or
+  1,112,064 characters), and the automata already had a column for "every
+  other character". So the core now works on `char`, NFA edges carry a
+  character set, the automaton's columns are groups of characters, and
+  `Alphabet` decides what `.`, `[^…]`, `--not` and `--count` range over.
+  ASCII stays the default: complements and counts stay readable, and with
+  every old command's output compared against the previous version (9,000
+  runs, classic and extended), the classic syntax prints exactly what it
+  did. Characters (Unicode scalar values) are the symbols, not UTF-8 bytes,
+  so `--count` counts characters and listed strings are always valid text.
 
 **Structure**
 
@@ -1787,8 +1860,9 @@ covered (`main.rs` 97%, `parser.rs` 98%, every other file 100%).
   classic one, and the operations only need complete DFAs, which already
   exist. Operators inside the syntax would have to turn parts of a regex
   into DFAs and back into NFA fragments during Thompson's construction.
-* The `Automaton` is complete over all of ASCII through one "other" column,
-  so the complement is correct without a 128-column table. The price is a
+* The `Automaton` is complete over the whole alphabet through its groups of
+  characters, so the complement is correct without a column for each of
+  the 128 (or 1,112,064) characters. The price is a
   dead state in almost every regex's DFA, which `--stats` counts.
 * Equivalence was first implemented on the lazy DFAs; it now runs on
   complete `Automaton`s so that the same code compares plain regexes and

@@ -1,14 +1,6 @@
-use crate::charset::{CharSet, ALL};
+use crate::charset::CharSet;
+pub use crate::options::{Options, Syntax};
 use crate::tokens::{Token, TokenType};
-
-/// Which regex syntax to read
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Syntax {
-    /// Union, concatenation, star and grouping only
-    Classic,
-    /// Also `.`, `[...]`, `+`, `?` and `{n,m}` (-E)
-    Extended,
-}
 
 /// The largest count allowed in `{n,m}`
 pub const MAX_COUNT: u32 = 1000;
@@ -25,38 +17,43 @@ pub struct Scanner {
     /// escape such as `\*` it is the position of the backslash, and for EOF
     /// it is one past the last character
     token_position: usize,
-    syntax: Syntax,
+    options: Options,
     /// Why the last token is `Invalid`, and where (1-based) the problem is
     error: Option<(usize, String)>,
 }
 
 impl Scanner {
-    /// A scanner for the classic syntax
+    /// A scanner for the classic syntax and ASCII
     #[cfg(test)]
     pub fn new(regex: String) -> Self {
-        Scanner::with_syntax(regex, Syntax::Classic)
+        Scanner::with_options(regex, Options::default())
     }
 
-    pub fn with_syntax(regex: String, syntax: Syntax) -> Self {
+    pub fn with_options(regex: String, options: Options) -> Self {
         Scanner {
             regex: regex.chars().rev().collect(),
             text: regex,
             position: 1,
             token_position: 1,
-            syntax,
+            options,
             error: None,
         }
+    }
+
+    /// How the regex is read
+    pub fn options(&self) -> Options {
+        self.options
     }
 
     pub fn get_next_token(&mut self) -> Token {
         self.token_position = self.position;
         let c = match self.next_char() {
             Some(c) => c,
-            None => return Token::new(TokenType::EOF, 0xff),
+            None => return Token::new(TokenType::EOF, '\u{ff}'),
         };
         let type_ = match c {
             '\\' => match self.next_char() {
-                Some(escaped) => return Token::new(TokenType::Char, escaped as u8),
+                Some(escaped) => return Token::new(TokenType::Char, escaped),
                 None => self.invalid(
                     self.token_position,
                     "'\\' at the end of the regex has nothing to escape",
@@ -66,7 +63,7 @@ impl Scanner {
             '*' => TokenType::Star,
             '(' => TokenType::LeftParen,
             ')' => TokenType::RightParen,
-            _ if self.syntax == Syntax::Classic => TokenType::Char,
+            _ if self.options.syntax == Syntax::Classic => TokenType::Char,
             '.' => TokenType::Dot,
             '+' => TokenType::Plus,
             '?' => TokenType::Question,
@@ -82,7 +79,7 @@ impl Scanner {
             ),
             _ => TokenType::Char,
         };
-        Token::new(type_, c as u8)
+        Token::new(type_, c)
     }
 
     /// Records why the current token is invalid
@@ -100,7 +97,7 @@ impl Scanner {
         if negated {
             self.next_char();
         }
-        let mut set: CharSet = 0;
+        let mut set = CharSet::empty();
         let mut first = true;
         loop {
             let position = self.position;
@@ -133,11 +130,15 @@ impl Scanner {
                     );
                 }
             }
-            for character in c as u8..=last as u8 {
-                set |= 1 << character;
-            }
+            set = set.union(&CharSet::range(c, last));
         }
-        TokenType::Class(if negated { !set & ALL } else { set })
+        let alphabet = self.options.alphabet;
+        let set = if negated {
+            set.complement(alphabet)
+        } else {
+            set
+        };
+        TokenType::Class(set, alphabet)
     }
 
     /// The rest of a count after its `{`: `{n}`, `{n,}`, `{n,m}` or `{,m}`
@@ -203,8 +204,12 @@ impl Scanner {
     }
 
     /// The text of the last token, e.g. `{2,5}`
-    pub fn token_text(&self) -> &str {
-        &self.text[self.token_position - 1..self.position - 1]
+    pub fn token_text(&self) -> String {
+        self.text
+            .chars()
+            .skip(self.token_position - 1)
+            .take(self.position - self.token_position)
+            .collect()
     }
 
     fn next_char(&mut self) -> Option<char> {
@@ -234,10 +239,10 @@ mod tests {
         let regex = "abc";
         let mut scanner = Scanner::new(regex.to_string());
 
-        let token_a = Token::new(TokenType::Char, 'a' as u8);
-        let token_b = Token::new(TokenType::Char, 'b' as u8);
-        let token_c = Token::new(TokenType::Char, 'c' as u8);
-        let token_eof = Token::new(TokenType::EOF, 0xff);
+        let token_a = Token::new(TokenType::Char, 'a');
+        let token_b = Token::new(TokenType::Char, 'b');
+        let token_c = Token::new(TokenType::Char, 'c');
+        let token_eof = Token::new(TokenType::EOF, '\u{ff}');
 
         let result = scanner.get_next_token();
         assert_eq!(result, token_a);
@@ -256,10 +261,10 @@ mod tests {
     fn scanner_closure_tokens() {
         let regex = "a*b";
         let mut scanner = Scanner::new(regex.to_string());
-        let token_a = Token::new(TokenType::Char, 'a' as u8);
-        let token_star = Token::new(TokenType::Star, '*' as u8);
-        let token_b = Token::new(TokenType::Char, 'b' as u8);
-        let token_eof = Token::new(TokenType::EOF, 0xff);
+        let token_a = Token::new(TokenType::Char, 'a');
+        let token_star = Token::new(TokenType::Star, '*');
+        let token_b = Token::new(TokenType::Char, 'b');
+        let token_eof = Token::new(TokenType::EOF, '\u{ff}');
 
         let result = scanner.get_next_token();
         assert_eq!(result, token_a);
@@ -278,12 +283,12 @@ mod tests {
     fn scanner_group_and_union_tokens() {
         let regex = "a(b|a)";
         let mut scanner = Scanner::new(regex.to_string());
-        let token_a = Token::new(TokenType::Char, 'a' as u8);
-        let token_lparen = Token::new(TokenType::LeftParen, '(' as u8);
-        let token_b = Token::new(TokenType::Char, 'b' as u8);
-        let token_union = Token::new(TokenType::Union, '|' as u8);
-        let token_rparen = Token::new(TokenType::RightParen, ')' as u8);
-        let token_eof = Token::new(TokenType::EOF, 0xff);
+        let token_a = Token::new(TokenType::Char, 'a');
+        let token_lparen = Token::new(TokenType::LeftParen, '(');
+        let token_b = Token::new(TokenType::Char, 'b');
+        let token_union = Token::new(TokenType::Union, '|');
+        let token_rparen = Token::new(TokenType::RightParen, ')');
+        let token_eof = Token::new(TokenType::EOF, '\u{ff}');
 
         let result = scanner.get_next_token();
         assert_eq!(result, token_a);
@@ -326,33 +331,39 @@ mod tests {
     #[test]
     fn scanner_escaped_backslash() {
         let mut scanner = Scanner::new("\\\\".to_string());
+        assert_eq!(scanner.get_next_token(), Token::new(TokenType::Char, '\\'));
         assert_eq!(
             scanner.get_next_token(),
-            Token::new(TokenType::Char, '\\' as u8)
+            Token::new(TokenType::EOF, '\u{ff}')
         );
-        assert_eq!(scanner.get_next_token(), Token::new(TokenType::EOF, 0xff));
     }
 
     #[test]
     fn scanner_trailing_backslash() {
         let mut scanner = Scanner::new("a\\".to_string());
+        assert_eq!(scanner.get_next_token(), Token::new(TokenType::Char, 'a'));
         assert_eq!(
             scanner.get_next_token(),
-            Token::new(TokenType::Char, 'a' as u8)
+            Token::new(TokenType::Invalid, '\\')
         );
         assert_eq!(
             scanner.get_next_token(),
-            Token::new(TokenType::Invalid, '\\' as u8)
+            Token::new(TokenType::EOF, '\u{ff}')
         );
-        assert_eq!(scanner.get_next_token(), Token::new(TokenType::EOF, 0xff));
     }
 
-    use super::Syntax;
-    use crate::charset::{CharSet, ALL};
+    use super::{Options, Syntax};
+    use crate::charset::{Alphabet, CharSet};
 
     /// The token types of `regex` in the extended syntax, up to EOF
     fn extended(regex: &str) -> Vec<TokenType> {
-        let mut scanner = Scanner::with_syntax(regex.to_string(), Syntax::Extended);
+        let mut scanner = Scanner::with_options(
+            regex.to_string(),
+            Options {
+                syntax: Syntax::Extended,
+                ..Options::default()
+            },
+        );
         let mut types = Vec::new();
         loop {
             let token = scanner.get_next_token();
@@ -363,8 +374,10 @@ mod tests {
         }
     }
 
-    fn set(chars: &[u8]) -> CharSet {
-        chars.iter().fold(0, |set, &c| set | 1 << c)
+    fn set(chars: &str) -> CharSet {
+        chars
+            .chars()
+            .fold(CharSet::empty(), |set, c| set.union(&CharSet::single(c)))
     }
 
     #[test]
@@ -372,7 +385,7 @@ mod tests {
         use TokenType::*;
         assert_eq!(extended("a.+?*"), [Char, Dot, Plus, Question, Star]);
         // escaped, they are characters
-        assert_eq!(extended("\\.\\+\\?\\[\\]\\{\\}"), [Char; 7]);
+        assert_eq!(extended("\\.\\+\\?\\[\\]\\{\\}"), vec![Char; 7]);
         // the classic syntax has none of them
         let mut scanner = Scanner::new(".+?[]{}".to_string());
         for _ in 0..7 {
@@ -383,23 +396,23 @@ mod tests {
     #[test]
     fn classes() {
         let class = |regex: &str| match extended(regex).as_slice() {
-            [TokenType::Class(set)] => *set,
+            [TokenType::Class(set, _)] => set.clone(),
             other => panic!("{}: {:?}", regex, other),
         };
-        assert_eq!(class("[abc]"), set(b"abc"));
-        assert_eq!(class("[a-c]"), set(b"abc"));
-        assert_eq!(class("[a-cx]"), set(b"abcx"));
-        assert_eq!(class("[^a]"), ALL & !set(b"a"));
+        assert_eq!(class("[abc]"), set("abc"));
+        assert_eq!(class("[a-c]"), set("abc"));
+        assert_eq!(class("[a-cx]"), set("abcx"));
+        assert_eq!(class("[^a]"), set("a").complement(Alphabet::Ascii));
         // ']' first and '-' at either end are characters
-        assert_eq!(class("[]a]"), set(b"]a"));
-        assert_eq!(class("[^]]"), ALL & !set(b"]"));
-        assert_eq!(class("[-a]"), set(b"-a"));
-        assert_eq!(class("[a-]"), set(b"a-"));
+        assert_eq!(class("[]a]"), set("]a"));
+        assert_eq!(class("[^]]"), set("]").complement(Alphabet::Ascii));
+        assert_eq!(class("[-a]"), set("-a"));
+        assert_eq!(class("[a-]"), set("a-"));
         // escapes
-        assert_eq!(class("[\\]\\\\]"), set(b"]\\"));
-        assert_eq!(class("[a\\-c]"), set(b"a-c"));
+        assert_eq!(class("[\\]\\\\]"), set("]\\"));
+        assert_eq!(class("[a\\-c]"), set("a-c"));
         // other operators are characters inside a class
-        assert_eq!(class("[.*(|]"), set(b".*(|"));
+        assert_eq!(class("[.*(|]"), set(".*(|"));
     }
 
     #[test]
@@ -419,7 +432,13 @@ mod tests {
     #[test]
     fn extended_errors() {
         let error = |regex: &str| {
-            let mut scanner = Scanner::with_syntax(regex.to_string(), Syntax::Extended);
+            let mut scanner = Scanner::with_options(
+                regex.to_string(),
+                Options {
+                    syntax: Syntax::Extended,
+                    ..Options::default()
+                },
+            );
             while scanner.get_next_token().type_ != TokenType::Invalid {}
             scanner.error().unwrap().clone()
         };
