@@ -2,7 +2,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 fn cli() -> Command {
-    Command::cargo_bin("rs-regex").unwrap()
+    Command::cargo_bin("kleene-re").unwrap()
 }
 
 #[test]

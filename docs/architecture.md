@@ -11,7 +11,7 @@ behaviour.
 
 ## 1. Overview
 
-`rs-regex` is a command-line interpreter for regular expressions in the sense
+`kleene-re` is a command-line interpreter for regular expressions in the sense
 of formal language theory. The user gives one regular expression as a
 command-line argument; the program compiles it into a finite automaton and
 then reads strings from standard input one by one, answering `ACCEPT` or
@@ -49,7 +49,7 @@ The engine itself uses only the standard library (`HashMap`, `HashSet`,
 ## 3. Directory structure
 
 ```
-Cargo.toml, Cargo.lock    crate metadata (crate name rs-regex) and dependencies
+Cargo.toml, Cargo.lock    crate metadata (crate name kleene-re) and dependencies
 gen_coverage.sh           builds with coverage instrumentation, runs tests,
                           writes an HTML report to coverage/
 docs/
@@ -87,7 +87,7 @@ flowchart TB
     user["<b>User</b><br/><i>[Person]</i><br/><br/>Writes a regular expression and<br/>tests strings against it in a terminal"]
     dev["<b>Developer</b><br/><i>[Person]</i><br/><br/>Builds, tests and measures<br/>coverage of the program"]
 
-    sys["<b>rs-regex</b><br/><i>[Software System]</i><br/><br/>Decides whether strings belong to the<br/>language defined by a regular expression"]
+    sys["<b>kleene-re</b><br/><i>[Software System]</i><br/><br/>Decides whether strings belong to the<br/>language defined by a regular expression"]
 
     cargo["<b>Rust toolchain</b><br/><i>[External System]</i><br/><br/>cargo, rustc, crates.io"]
     grcov["<b>grcov</b><br/><i>[External System]</i><br/><br/>Turns LLVM profiling data<br/>into an HTML coverage report"]
@@ -119,9 +119,9 @@ flowchart TB
     user["<b>User</b><br/><i>[Person]</i>"]
     term["<b>Terminal</b><br/><i>[External: shell, stdin/stdout]</i>"]
 
-    subgraph boundary["rs-regex [Software System]"]
+    subgraph boundary["kleene-re [Software System]"]
         direction TB
-        bin["<b>rs-regex binary</b><br/><i>[Container: Rust executable]</i><br/><br/>CLI front end + regex engine<br/>in a single process"]
+        bin["<b>kleene-re binary</b><br/><i>[Container: Rust executable]</i><br/><br/>CLI front end + regex engine<br/>in a single process"]
         tests["<b>Unit test harness</b><br/><i>[Container: cargo test binary]</i><br/><br/>cfg(test) modules compiled<br/>together with the engine"]
         cov["<b>Coverage report</b><br/><i>[Container: static HTML, coverage/]</i><br/><br/>Generated, not version-controlled"]
     end
@@ -140,7 +140,7 @@ flowchart TB
     class term external
 ```
 
-There is only one deployable container, the `rs-regex` executable. The
+There is only one deployable container, the `kleene-re` executable. The
 crate has no `lib.rs`; the engine modules are private modules of the binary
 crate, so they cannot be used as a library from another crate.
 
@@ -151,7 +151,7 @@ crate, so they cannot be used as a library from another crate.
 flowchart TB
     term["<b>Terminal</b><br/><i>[External]</i>"]
 
-    subgraph bin["rs-regex binary [Container]"]
+    subgraph bin["kleene-re binary [Container]"]
         direction TB
         cli["<b>CLI</b><br/><i>[Component: main.rs]</i><br/><br/>clap arguments, ASCII check,<br/>read–match loop, exit rule"]
         facade["<b>Regex</b><br/><i>[Component: regex.rs]</i><br/><br/>Facade: new() compiles,<br/>matches() runs a string"]
@@ -354,7 +354,7 @@ sequenceDiagram
     participant Regex
     participant Recognizer
 
-    User->>CLI: rs-regex "a(b|c)*" [-t]
+    User->>CLI: kleene-re "a(b|c)*" [-t]
     CLI->>CLI: get_args() (clap), trim regex
 
     alt -t / --print_tokens
@@ -767,7 +767,7 @@ active recognizer.
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
 `#[cfg(test)] mod tests` blocks (43 tests), and end-to-end tests in
-`tests/cli.rs` (6 tests) that run the compiled `rs-regex` binary with
+`tests/cli.rs` (6 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |

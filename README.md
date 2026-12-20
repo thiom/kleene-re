@@ -1,4 +1,4 @@
-# Regular Expressions Interpreter
+# kleene-re: Regular Expressions Interpreter
 
 ## Overview
 
@@ -32,7 +32,7 @@ techniques described in the books "Introduction to the Theory of Computation" an
 Finally, the DFA will be used for testing if the language (defined by the regex) will recognize the 
 input strings. 
 
-![Overview: scanner, parser, AST, NFA, DFA](./docs/img/rs-regex-overview.png)
+![Overview: scanner, parser, AST, NFA, DFA](./docs/img/kleene-re-overview.png)
 
 ### Docs
 

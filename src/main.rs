@@ -24,7 +24,7 @@ pub struct Config {
 
 fn main() {
     pub fn get_args() -> MyResult<Config> {
-        let matches = App::new("rs_regex")
+        let matches = App::new("kleene-re")
             .version("0.1.0")
             .author("thiom")
             .about("Rust regex engine")

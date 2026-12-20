@@ -1,7 +1,7 @@
 ## Compiling and running
 
 - [Install Rust and Cargo](https://www.rust-lang.org/tools/install)
-- in the repository root (the **ascii-regex** directory), run  
+- in the repository root (the directory containing `Cargo.toml`), run  
 ```cargo run "<YOUR REGEX>"```  
 - or print instructions by running  
 ```cargo run -- --help```
@@ -34,7 +34,7 @@ rejects the them. Two consecutive empty strings will exit the program. Here's an
 ```
 cargo run "a(b|c)*"
     Finished dev [unoptimized + debuginfo] target(s) in 0.06s
-     Running `target/debug/rs-regex 'a(b|c)*'`
+     Running `target/debug/kleene-re 'a(b|c)*'`
 Regex read successfully
 
 Give a string (two consecutive empty strings will exit the program)
