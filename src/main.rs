@@ -50,15 +50,17 @@ fn main() {
     }
 
     pub fn run(config: Config) -> MyResult<()> {
+        // Checked before both modes: tokens hold one byte, so non-ASCII
+        // characters would be truncated by the token dump too
+        if !config.regex.is_ascii() {
+            println!("Regular expression must contain valid ASCII characters only. Try again");
+            return Ok(());
+        };
         if config.print_tokens {
             let scanner = Scanner::new(config.regex);
             let mut parser = Parser::new(scanner);
             parser.print_tokens();
         } else {
-            if !config.regex.is_ascii() {
-                println!("Regular expression must contain valid ASCII characters only. Try again");
-                return Ok(());
-            };
             match Regex::new(config.regex.to_string()) {
                 Ok(regex) => {
                     println!("Regex read successfully");

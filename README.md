@@ -38,5 +38,5 @@ input strings.
 
 [Usage instructions](./docs/user_guide.md)  
 
-[Implementation](./docs/implementation_doc.pdf) 
+[Architecture](./docs/architecture.md) 
 

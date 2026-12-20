@@ -37,6 +37,30 @@ fn escaped_backslash_matches_a_backslash() {
 }
 
 #[test]
+fn print_tokens_rejects_non_ascii_regex() {
+    for flag in ["-t", "--print_tokens"] {
+        cli()
+            .args(["aλ", flag])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(
+                "Regular expression must contain valid ASCII characters only",
+            ))
+            .stdout(predicate::str::contains("Token(").not());
+    }
+}
+
+#[test]
+fn print_tokens_still_works_for_ascii() {
+    cli()
+        .args(["a(b|c)*", "-t"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Token(Char, a)"))
+        .stdout(predicate::str::contains("Token(Star, *)"));
+}
+
+#[test]
 fn empty_group_accepts_the_empty_string() {
     // the first empty line is matched, the second one exits
     cli()

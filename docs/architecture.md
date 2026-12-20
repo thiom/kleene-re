@@ -55,7 +55,6 @@ gen_coverage.sh           builds with coverage instrumentation, runs tests,
 docs/
   architecture.md         this document
   user_guide.md           usage instructions
-  implementation_doc.pdf  original implementation report
   img/                    figures used in the README and the report
 src/
   main.rs                 CLI: argument parsing (clap), the read–match loop
@@ -357,11 +356,11 @@ sequenceDiagram
     User->>CLI: kleene-re "a(b|c)*" [-t]
     CLI->>CLI: get_args() (clap), trim regex
 
-    alt -t / --print_tokens
+    alt regex is not ASCII
+        CLI-->>User: "Regular expression must contain valid ASCII characters only", exit
+    else -t / --print_tokens
         CLI->>CLI: Scanner + Parser::print_tokens()
         CLI-->>User: Token(Char, a) ... (one per line), exit
-    else regex is not ASCII
-        CLI-->>User: "Regular expression must contain valid ASCII characters only", exit
     else normal run
         CLI->>Regex: Regex::new(regex)
         alt syntax error
@@ -728,7 +727,7 @@ input string, so matches are independent and the `Regex` is never mutated
 | Situation | Where | What the user sees |
 | --- | --- | --- |
 | No regex argument, unknown flag | clap | Usage message on stderr, exit code 1 |
-| Non-ASCII regex | `main.rs` | `Regular expression must contain valid ASCII characters only. Try again`, exit code 0 |
+| Non-ASCII regex (also with `-t`) | `main.rs`, before either mode runs | `Regular expression must contain valid ASCII characters only. Try again`, exit code 0 |
 | Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error. Check the syntax of the regular expression.`, exit code 0 |
 | Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 0 |
 | Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again`; the loop continues with the next string |
@@ -755,8 +754,6 @@ active recognizer.
 
 ## 11. Known limitations
 
-* **`-t` skips the ASCII check**, and the scanner casts `char` to `u8`, so
-  non-ASCII characters are truncated in the token dump.
 * `a**` is rejected rather than treated as `a*`.
 * No caching of DFA transitions (section 8.2); long inputs against large
   regexes redo the same subset computations.
@@ -767,7 +764,7 @@ active recognizer.
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
 `#[cfg(test)] mod tests` blocks (43 tests), and end-to-end tests in
-`tests/cli.rs` (6 tests) that run the compiled `kleene-re` binary with
+`tests/cli.rs` (8 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -777,7 +774,7 @@ active recognizer.
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start/accept sets |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab` |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched |
+| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
