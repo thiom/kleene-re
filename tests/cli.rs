@@ -98,6 +98,48 @@ fn non_ascii_input_is_rejected_and_the_loop_continues() {
         .stderr(predicate::str::contains("panicked").not());
 }
 
+/// The ACCEPT / REJECT answers the program printed, in order
+fn answers(regex: &str, stdin: &str) -> Vec<String> {
+    let output = cli().arg(regex).write_stdin(stdin).output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "ACCEPT" || *line == "REJECT")
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn piped_input_gets_one_answer_per_line() {
+    assert_eq!(
+        answers("a(b|c)*", "a\nabc\nb\n"),
+        ["ACCEPT", "ACCEPT", "REJECT"]
+    );
+}
+
+#[test]
+fn last_line_without_newline_is_tested() {
+    assert_eq!(answers("a(b|c)*", "b\nabc"), ["REJECT", "ACCEPT"]);
+}
+
+#[test]
+fn empty_input_gets_no_answers() {
+    assert!(answers("a*", "").is_empty());
+}
+
+#[test]
+fn empty_line_is_still_tested_before_end_of_input() {
+    assert_eq!(answers("a*", "\n"), ["ACCEPT"]);
+    assert_eq!(answers("a", "a\n\n"), ["ACCEPT", "REJECT"]);
+}
+
+#[test]
+fn two_empty_lines_still_end_the_program() {
+    // the line after the two empty lines is never read
+    assert_eq!(answers("a", "\n\na\n"), ["REJECT"]);
+}
+
 #[test]
 fn help_describes_the_program() {
     cli()

@@ -46,7 +46,7 @@ fn main() {
                  ab     concatenation      a|b    union\n    \
                  a*     zero or more a     (ab)   group\n    \
                  ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
-                 The whole string must match. Two empty lines in a row end the program.\n\
+                 The whole string must match. Two empty lines in a row, or Ctrl-D, end the program.\n\
                  More: docs/user_guide.md",
             )
             .get_matches();
@@ -80,9 +80,15 @@ fn main() {
                         );
                         println!("Regular expression is: {}", &config.regex);
                         let _ = stdout().flush();
-                        stdin()
+                        let bytes_read = stdin()
                             .read_line(&mut input)
                             .expect("Did not enter a correct string");
+                        // End of input (Ctrl-D, or the end of piped input):
+                        // there is no string to test. An empty line is
+                        // still read as "\n", so it is tested as ""
+                        if bytes_read == 0 {
+                            break;
+                        }
                         if let Some('\n') = input.chars().next_back() {
                             input.pop();
                         }

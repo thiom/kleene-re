@@ -129,8 +129,8 @@ ACCEPT
 * **Everything on the line counts**, including spaces at the start and end.
 * **The empty string can be tested:** press Enter on an empty line and the
   program answers for `""`.
-* **Quitting:** two empty lines in a row end the program. Ctrl-D counts as an
-  empty line, so pressing it twice also quits.
+* **Quitting:** two empty lines in a row end the program, and so does Ctrl-D
+  (end of input) at the start of a line.
 * A string with non-ASCII characters is not tested: the program prints a
   message and asks for the next string.
 
@@ -139,6 +139,10 @@ Strings can also be piped in, one per line:
 ```sh
 printf 'a\nabc\nb\n' | ./target/release/kleene-re 'a(b|c)*'
 ```
+
+This prints one answer per line, here `ACCEPT`, `ACCEPT` and `REJECT`, and
+the program ends with the input. A last line without a newline is tested
+too.
 
 ## 4. Examples
 

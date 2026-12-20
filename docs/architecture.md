@@ -16,7 +16,8 @@ of formal language theory. The user gives one regular expression as a
 command-line argument; the program compiles it into a finite automaton and
 then reads strings from standard input one by one, answering `ACCEPT` or
 `REJECT` depending on whether the string belongs to the language the
-expression defines. Two consecutive empty lines end the program.
+expression defines. Two consecutive empty lines, or the end of input, end
+the program.
 
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
@@ -194,7 +195,7 @@ flowchart TB
 
 | Component | Responsibility | Knows about |
 | --- | --- | --- |
-| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop after two empty lines | `Regex`, and `Scanner` + `Parser` for `-t` |
+| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop after two empty lines or at end of input | `Regex`, and `Scanner` + `Parser` for `-t` |
 | `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
 | `Scanner` | Turn characters into tokens; a backslash makes the next character a literal | `Token` |
 | `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
@@ -388,10 +389,10 @@ sequenceDiagram
         else compiled
             Regex-->>CLI: Ok(regex)
             CLI-->>User: "Regex read successfully"
-            loop until two consecutive empty lines
+            loop until two consecutive empty lines or end of input
                 CLI-->>User: prompt + current regex
                 User->>CLI: line (\n, \r\n stripped)
-                opt second empty line in a row
+                opt end of input (0 bytes read) or second empty line in a row
                     CLI-->>User: exit
                 end
                 CLI->>Regex: matches(line)
@@ -406,7 +407,11 @@ sequenceDiagram
 ```
 
 Note that the first empty line *is* matched (an empty string is a valid test
-input, e.g. for `a*`); only the second consecutive one exits.
+input, e.g. for `a*`); only the second consecutive one exits. End of input
+(Ctrl-D in a terminal, or the end of piped input) is told apart from an empty
+line by `read_line` returning 0 bytes instead of 1 (`"\n"`), and exits at
+once without testing anything, so piped input gets exactly one answer per
+line.
 
 ### 5.2 Compilation (`Regex::new`)
 
@@ -844,7 +849,7 @@ strings (18,000 cases).
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
 `#[cfg(test)] mod tests` blocks (59 tests), and end-to-end tests in
-`tests/cli.rs` (10 tests) that run the compiled `kleene-re` binary with
+`tests/cli.rs` (15 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
@@ -855,7 +860,7 @@ strings (18,000 cases).
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; `--help` describes the program and its syntax; `--version` matches `Cargo.toml` |
+| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and two empty lines still end the program |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
@@ -913,4 +918,5 @@ tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
 * The regex is given once on the command line and test strings are read
   interactively, so one compiled automaton is reused for many inputs.
 * Two consecutive empty lines end the program, so a single empty line can
-  still be tested as the empty string.
+  still be tested as the empty string. End of input also ends it, so the
+  program works in a pipeline.

@@ -73,7 +73,7 @@ cargo build --release           # optimised binary: target/release/kleene-re
 
 Put the regex in single quotes so the shell doesn't interpret `|`, `*`, `(`,
 `)` or `\`. Type a string and press Enter to test it; two empty lines in a
-row end the program.
+row, or Ctrl-D, end the program.
 
 ## Testing
 
