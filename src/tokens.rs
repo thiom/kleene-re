@@ -8,6 +8,9 @@ pub enum TokenType {
     Char,
     Union,
     NoOp,
+    /// Malformed input, e.g. a backslash at the end of the regex.
+    /// No grammar rule accepts it, so it always ends in a parse error.
+    Invalid,
     EOF,
 }
 

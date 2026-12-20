@@ -88,10 +88,12 @@ fn main() {
                             break;
                         }
 
-                        if regex.matches(input.to_string()).unwrap() {
-                            println!("ACCEPT");
-                        } else {
-                            println!("REJECT");
+                        match regex.matches(input.to_string()) {
+                            Ok(true) => println!("ACCEPT"),
+                            Ok(false) => println!("REJECT"),
+                            Err(_) => println!(
+                                "The string must contain valid ASCII characters only. Try again"
+                            ),
                         }
                     }
                 }

@@ -1,0 +1,826 @@
+# Architecture
+
+This document describes how the program works, how it is implemented and why.
+Build and usage instructions are in the repository root `README.md` and in
+[`user_guide.md`](./user_guide.md).
+
+All diagrams are [Mermaid](https://mermaid.js.org/) and follow the
+[C4 model](https://c4model.com/): section 4 zooms in from the system context
+(level 1) down to the code (level 4); sections 5–8 then show the runtime
+behaviour.
+
+## 1. Overview
+
+`rs-regex` is a command-line interpreter for regular expressions in the sense
+of formal language theory. The user gives one regular expression as a
+command-line argument; the program compiles it into a finite automaton and
+then reads strings from standard input one by one, answering `ACCEPT` or
+`REJECT` depending on whether the string belongs to the language the
+expression defines. Two consecutive empty lines end the program.
+
+Only the three fundamental operators (union, concatenation and Kleene star)
+plus grouping are supported, and only ASCII input is accepted. There is no
+searching inside strings: a string is accepted only if the **whole** string
+matches.
+
+The design follows the classic interpreter / compiler pipeline:
+
+```
+regex text ─► Scanner ─► tokens ─► Parser ─► AST ─► Thompson construction ─► NFA ─► subset construction ─► DFA ─► Recognizer ─► ACCEPT / REJECT
+```
+
+The NFA and DFA constructions follow Sipser, *Introduction to the Theory of
+Computation* and Cooper & Torczon, *Engineering a Compiler*.
+
+## 2. Technology
+
+| Part | Choice | Reason |
+| --- | --- | --- |
+| Language | Rust, edition 2021 | Course choice; enums and pattern matching suit ASTs well |
+| Build / packaging | Cargo (`Cargo.toml`, `Cargo.lock`) | Standard Rust tooling |
+| Argument parsing | `clap` 2 | `--help`, `--version` and flag parsing for free |
+| Random test data | `rand` 0.8 | Generates random strings in unit tests (only used under `#[cfg(test)]`) |
+| Tests | Built-in `cargo test`, unit tests inside each module | No extra framework needed |
+| Coverage | `grcov` + LLVM source-based coverage (`gen_coverage.sh`) | HTML report of the engine modules |
+
+The engine itself uses only the standard library (`HashMap`, `HashSet`,
+`VecDeque`).
+
+## 3. Directory structure
+
+```
+Cargo.toml, Cargo.lock    crate metadata (crate name rs-regex) and dependencies
+gen_coverage.sh           builds with coverage instrumentation, runs tests,
+                          writes an HTML report to coverage/
+docs/
+  architecture.md         this document
+  user_guide.md           usage instructions
+  implementation_doc.pdf  original implementation report
+  img/                    figures used in the README and the report
+src/
+  main.rs                 CLI: argument parsing (clap), the read–match loop
+  regex.rs                Regex: public facade, compiles a regex and matches strings
+  tokens.rs               TokenType and Token
+  scanner.rs              Scanner: regex text → tokens (handles \ escapes)
+  parser.rs               Parser: recursive-descent parser, tokens → AST → NFA
+  ast.rs                  Node (AST) and Counter; Thompson construction (to_fragment)
+  nfa_fragment.rs         NFAFragment: partial automaton used while building the NFA
+  nfa.rs                  NFA: ε-closure and conversion to DFA
+  dfa.rs                  DFA and Recognizer: runs the input string through the automaton
+tests/
+  cli.rs                  end-to-end tests that run the compiled binary (assert_cmd)
+```
+
+Dependencies between modules only point "down the pipeline": the scanner
+knows nothing about the parser, the AST knows nothing about tokens, and the
+automata know nothing about syntax. `regex.rs` is the only module that wires
+the whole pipeline together, and `main.rs` only talks to `Regex` (plus
+`Scanner`/`Parser` for the `-t` token dump).
+
+## 4. Architecture (C4)
+
+### 4.1 Level 1: System context
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    user["<b>User</b><br/><i>[Person]</i><br/><br/>Writes a regular expression and<br/>tests strings against it in a terminal"]
+    dev["<b>Developer</b><br/><i>[Person]</i><br/><br/>Builds, tests and measures<br/>coverage of the program"]
+
+    sys["<b>rs-regex</b><br/><i>[Software System]</i><br/><br/>Decides whether strings belong to the<br/>language defined by a regular expression"]
+
+    cargo["<b>Rust toolchain</b><br/><i>[External System]</i><br/><br/>cargo, rustc, crates.io"]
+    grcov["<b>grcov</b><br/><i>[External System]</i><br/><br/>Turns LLVM profiling data<br/>into an HTML coverage report"]
+
+    user -- "Runs with a regex argument,<br/>types test strings" --> sys
+    sys -- "Prints ACCEPT / REJECT<br/>or an error message" --> user
+    dev -- "cargo build / run / test" --> cargo
+    cargo -- "Compiles, fetches clap and rand,<br/>runs unit tests" --> sys
+    dev -- "./gen_coverage.sh" --> grcov
+    grcov -- "Reads .profraw files<br/>from test runs" --> sys
+
+    classDef person fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    classDef system fill:#2b2b2b,stroke:#d0d0d0,stroke-width:2px,color:#f0f0f0
+    classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
+    class user,dev person
+    class sys system
+    class cargo,grcov external
+```
+
+The program has no network access, no files and no persistent state: its
+only interfaces are command-line arguments, standard input and standard
+output/error.
+
+### 4.2 Level 2: Containers
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    user["<b>User</b><br/><i>[Person]</i>"]
+    term["<b>Terminal</b><br/><i>[External: shell, stdin/stdout]</i>"]
+
+    subgraph boundary["rs-regex [Software System]"]
+        direction TB
+        bin["<b>rs-regex binary</b><br/><i>[Container: Rust executable]</i><br/><br/>CLI front end + regex engine<br/>in a single process"]
+        tests["<b>Unit test harness</b><br/><i>[Container: cargo test binary]</i><br/><br/>cfg(test) modules compiled<br/>together with the engine"]
+        cov["<b>Coverage report</b><br/><i>[Container: static HTML, coverage/]</i><br/><br/>Generated, not version-controlled"]
+    end
+
+    user -- "Types" --> term
+    term -- "argv: REGEX [-t]<br/>stdin: one string per line" --> bin
+    bin -- "stdout: prompts, ACCEPT / REJECT, tokens<br/>stderr: argument errors, panics" --> term
+    tests -- "Calls the engine modules directly<br/>(same source, test build)" --> bin
+    tests -- "Writes .profraw → grcov" --> cov
+
+    classDef person fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    classDef container fill:#2b2b2b,stroke:#d0d0d0,stroke-width:2px,color:#f0f0f0
+    classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
+    class user person
+    class bin,tests,cov container
+    class term external
+```
+
+There is only one deployable container, the `rs-regex` executable. The
+crate has no `lib.rs`; the engine modules are private modules of the binary
+crate, so they cannot be used as a library from another crate.
+
+### 4.3 Level 3: Components (inside the binary)
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    term["<b>Terminal</b><br/><i>[External]</i>"]
+
+    subgraph bin["rs-regex binary [Container]"]
+        direction TB
+        cli["<b>CLI</b><br/><i>[Component: main.rs]</i><br/><br/>clap arguments, ASCII check,<br/>read–match loop, exit rule"]
+        facade["<b>Regex</b><br/><i>[Component: regex.rs]</i><br/><br/>Facade: new() compiles,<br/>matches() runs a string"]
+
+        subgraph front["Front end: syntax"]
+            direction LR
+            tok["<b>Tokens</b><br/><i>[tokens.rs]</i><br/><br/>TokenType, Token"]
+            scan["<b>Scanner</b><br/><i>[scanner.rs]</i><br/><br/>Text → tokens,<br/>\ escapes"]
+            parse["<b>Parser</b><br/><i>[parser.rs]</i><br/><br/>Recursive descent,<br/>tokens → AST"]
+        end
+
+        subgraph back["Back end: automata"]
+            direction LR
+            ast["<b>AST</b><br/><i>[ast.rs]</i><br/><br/>Node, Counter,<br/>Thompson construction"]
+            frag["<b>NFAFragment</b><br/><i>[nfa_fragment.rs]</i><br/><br/>Partial automaton,<br/>transition table"]
+            nfa["<b>NFA</b><br/><i>[nfa.rs]</i><br/><br/>ε-closure,<br/>to_dfa()"]
+            dfa["<b>DFA + Recognizer</b><br/><i>[dfa.rs]</i><br/><br/>Lazy subset states,<br/>runs input bytes"]
+        end
+    end
+
+    term -- "argv, stdin" --> cli
+    cli -- "stdout" --> term
+    cli -- "Regex::new(regex)<br/>regex.matches(line)" --> facade
+    cli -. "-t: Parser::print_tokens()" .-> parse
+    facade -- "Scanner::new()" --> scan
+    facade -- "parser.expr()" --> parse
+    scan -- "produces" --> tok
+    parse -- "get_next_token()" --> scan
+    parse -- "builds Node tree,<br/>calls to_fragment()" --> ast
+    ast -- "creates / combines" --> frag
+    frag -- "to_nfa()" --> nfa
+    facade -- "nfa.to_dfa()" --> nfa
+    nfa -- "creates (closure over NFA)" --> dfa
+    facade -- "dfa.recognizer().accepts()" --> dfa
+
+    classDef comp fill:#2b2b2b,stroke:#d0d0d0,stroke-width:1.5px,color:#f0f0f0
+    classDef external fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
+    class cli,facade,tok,scan,parse,ast,frag,nfa,dfa comp
+    class term external
+```
+
+| Component | Responsibility | Knows about |
+| --- | --- | --- |
+| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop after two empty lines | `Regex`, and `Scanner` + `Parser` for `-t` |
+| `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
+| `Scanner` | Turn characters into tokens; a backslash makes the next character a literal | `Token` |
+| `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
+| AST (`Node`, `Counter`) | Represent the expression as a tree; turn each node into an NFA fragment (Thompson construction) | `NFAFragment` |
+| `NFAFragment` | Mutable automaton under construction: start state, accept states, transition table | `NFA` |
+| `NFA` | Immutable ε-NFA; ε-closure; build the DFA | `DFA` |
+| `DFA`, `Recognizer` | Deterministic automaton whose states are *sets* of NFA states; feed the input through it | — |
+
+### 4.4 Level 4: Code
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#9a9a9a','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'13px'}}}%%
+classDiagram
+    direction LR
+
+    class Config {
+        -regex: String
+        -print_tokens: bool
+    }
+
+    class Regex {
+        -dfa: DFA
+        +new(regex: String) Result~Regex~
+        +matches(string: String) Result~bool~
+    }
+
+    class TokenType {
+        <<enumeration>>
+        Star
+        RightParen
+        LeftParen
+        Char
+        Union
+        NoOp
+        Invalid
+        EOF
+    }
+
+    class Token {
+        +type_: TokenType
+        +value: u8
+    }
+
+    class Scanner {
+        -regex: String
+        +new(regex: String) Scanner
+        +get_next_token() Token
+    }
+
+    class Parser {
+        -scanner: Scanner
+        -current_token: Token
+        +new(scanner: Scanner) Parser
+        +expr() Result~NFA~
+        -subexpr() Result~Node~
+        -seq() Result~Node~
+        -subseq() Result~Node~
+        -star() Result~Node~
+        -factor() Result~Node~
+        +eat(t: TokenType) Result
+        +advance()
+        +print_tokens()
+    }
+
+    class Node {
+        <<enumeration>>
+        Character(character: u8)
+        Union(left, right)
+        Concat(left, right)
+        Star(operand)
+        +to_fragment(counter) NFAFragment
+    }
+
+    class Counter {
+        -state_count: i32
+        +new_state() i32
+    }
+
+    class NFAFragment {
+        +start_state: i32
+        +accept_states: HashSet~i32~
+        -transitions: HashMap
+        +create_transition(from, character, to)
+        +create_skeleton() NFAFragment
+        +union_operator(other) NFAFragment
+        +to_nfa() NFA
+    }
+
+    class NFA {
+        -start_state: i32
+        -accept_states: HashSet~i32~
+        -transitions: Box~dyn Fn~
+        -find_transitions(state, character) Result
+        -transform_transitions(set) HashSet~i32~
+        +to_dfa() DFA
+    }
+
+    class DFA {
+        +start_state: HashSet~i32~
+        +accept_states: HashSet~i32~
+        +transitions: Box~dyn Fn~
+        +recognizer() Recognizer
+        +get_transition(state, character) HashSet~i32~
+    }
+
+    class Recognizer {
+        -dfa: &DFA
+        -current_state: HashSet~i32~
+        -make_transition(character: u8)
+        -is_accept_state() bool
+        +accepts(input: &[u8]) bool
+    }
+
+    Config ..> Regex : main() uses
+    Regex *-- DFA : owns
+    Regex ..> Scanner : creates
+    Regex ..> Parser : creates
+    Parser *-- Scanner : owns
+    Parser *-- Token : current
+    Token --> TokenType
+    Scanner ..> Token : produces
+    Parser ..> Node : builds
+    Parser ..> Counter : creates
+    Node ..> NFAFragment : to_fragment()
+    Node ..> Counter : new_state()
+    NFAFragment ..> NFA : to_nfa()
+    NFA ..> DFA : to_dfa()
+    DFA ..> Recognizer : recognizer()
+    Recognizer o-- DFA : borrows
+```
+
+The function-typed fields have these exact signatures:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `NFAFragment.transitions` | `HashMap<(i32, Option<u8>), HashSet<i32>>` | `(state, symbol)` → target states; `None` = ε |
+| `NFA.transitions` | `Box<dyn Fn(i32, Option<u8>) -> Result<HashSet<i32>, String>>` | Closure that owns the fragment's table; `Err` = no transition |
+| `DFA.transitions` | `Box<dyn Fn(HashSet<i32>, u8) -> HashSet<i32>>` | Closure that owns the `NFA`; computes the next DFA state on demand |
+
+Ownership moves along the pipeline: `to_nfa(self)` moves the fragment's table
+into the NFA closure, and `to_dfa(self)` moves the whole NFA into the DFA
+closure. After compilation `Regex` owns one `DFA`, which (through its
+closure) owns the `NFA`, which owns the transition table. Nothing is
+reference-counted or shared.
+
+## 5. Runtime flow
+
+### 5.1 Program run
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','actorBkg':'#2b2b2b','actorBorder':'#6e6e6e','actorTextColor':'#e6e6e6','actorLineColor':'#8a8a8a','signalColor':'#d0d0d0','signalTextColor':'#e6e6e6','labelBoxBkgColor':'#2b2b2b','labelBoxBorderColor':'#8a8a8a','labelTextColor':'#e6e6e6','loopTextColor':'#e6e6e6','noteBkgColor':'#333333','noteTextColor':'#e6e6e6','noteBorderColor':'#6e6e6e','activationBkgColor':'#3a3a3a','activationBorderColor':'#9a9a9a','sequenceNumberColor':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif'}}}%%
+sequenceDiagram
+    actor User
+    participant CLI as main.rs
+    participant Regex
+    participant Recognizer
+
+    User->>CLI: rs-regex "a(b|c)*" [-t]
+    CLI->>CLI: get_args() (clap), trim regex
+
+    alt -t / --print_tokens
+        CLI->>CLI: Scanner + Parser::print_tokens()
+        CLI-->>User: Token(Char, a) ... (one per line), exit
+    else regex is not ASCII
+        CLI-->>User: "Regular expression must contain valid ASCII characters only", exit
+    else normal run
+        CLI->>Regex: Regex::new(regex)
+        alt syntax error
+            Regex-->>CLI: Err("Parsing error. ...")
+            CLI-->>User: print error, exit
+        else compiled
+            Regex-->>CLI: Ok(regex)
+            CLI-->>User: "Regex read successfully"
+            loop until two consecutive empty lines
+                CLI-->>User: prompt + current regex
+                User->>CLI: line (\n, \r\n stripped)
+                opt second empty line in a row
+                    CLI-->>User: exit
+                end
+                CLI->>Regex: matches(line)
+                Regex->>Recognizer: dfa.recognizer()
+                Regex->>Recognizer: accepts(bytes)
+                Recognizer-->>Regex: bool
+                Regex-->>CLI: Ok(bool)
+                CLI-->>User: ACCEPT / REJECT
+            end
+        end
+    end
+```
+
+Note that the first empty line *is* matched (an empty string is a valid test
+input, e.g. for `a*`); only the second consecutive one exits.
+
+### 5.2 Compilation (`Regex::new`)
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','actorBkg':'#2b2b2b','actorBorder':'#6e6e6e','actorTextColor':'#e6e6e6','actorLineColor':'#8a8a8a','signalColor':'#d0d0d0','signalTextColor':'#e6e6e6','labelBoxBkgColor':'#2b2b2b','labelBoxBorderColor':'#8a8a8a','labelTextColor':'#e6e6e6','loopTextColor':'#e6e6e6','noteBkgColor':'#333333','noteTextColor':'#e6e6e6','noteBorderColor':'#6e6e6e','activationBkgColor':'#3a3a3a','activationBorderColor':'#9a9a9a','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif'}}}%%
+sequenceDiagram
+    participant Regex
+    participant Scanner
+    participant Parser
+    participant AST as Node (AST)
+    participant Frag as NFAFragment
+    participant NFA
+    participant DFA
+
+    Regex->>Scanner: new(regex) — stores the text reversed
+    Regex->>Parser: new(scanner)
+    Parser->>Scanner: get_next_token() (look-ahead)
+    Regex->>Parser: expr()
+    loop recursive descent
+        Parser->>Scanner: get_next_token()
+        Scanner-->>Parser: Token
+        Parser->>AST: Node::character / concat / union / star
+    end
+    Parser->>Parser: eat(EOF)
+    Parser->>AST: to_fragment(&mut Counter)
+    loop post-order over the tree
+        AST->>Frag: new / create_transition / union_operator
+    end
+    AST-->>Parser: NFAFragment
+    Parser->>Frag: to_nfa()
+    Frag-->>Parser: NFA (owns transition table)
+    Parser-->>Regex: Ok(NFA)
+    Regex->>NFA: to_dfa()
+    NFA->>NFA: ε-closure of start state
+    NFA-->>Regex: DFA (owns NFA in a closure)
+    Note over Regex,DFA: No DFA transitions are computed yet:<br/>they are evaluated lazily during matching
+```
+
+### 5.3 Matching (`Regex::matches`)
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','actorBkg':'#2b2b2b','actorBorder':'#6e6e6e','actorTextColor':'#e6e6e6','actorLineColor':'#8a8a8a','signalColor':'#d0d0d0','signalTextColor':'#e6e6e6','labelBoxBkgColor':'#2b2b2b','labelBoxBorderColor':'#8a8a8a','labelTextColor':'#e6e6e6','loopTextColor':'#e6e6e6','noteBkgColor':'#333333','noteTextColor':'#e6e6e6','noteBorderColor':'#6e6e6e','activationBkgColor':'#3a3a3a','activationBorderColor':'#9a9a9a','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif'}}}%%
+sequenceDiagram
+    participant Regex
+    participant Rec as Recognizer
+    participant DFA
+    participant NFA
+
+    alt input is not ASCII
+        Regex-->>Regex: Err("Input string was not ascii")
+    else ASCII
+        Regex->>Rec: dfa.recognizer() — current = DFA start set
+        Regex->>Rec: accepts(input bytes)
+        loop for each byte c
+            Rec->>DFA: get_transition(current, c)
+            DFA->>NFA: find_transitions(s, Some(c)) for every s in current
+            NFA-->>DFA: union of target sets
+            DFA->>NFA: transform_transitions(union) — ε-closure
+            NFA-->>DFA: next set
+            DFA-->>Rec: next set (empty set = dead state)
+        end
+        Rec->>Rec: current ∩ accept_states ≠ ∅ ?
+        Rec-->>Regex: true / false
+    end
+```
+
+## 6. Syntax: scanner and parser
+
+### 6.1 Tokens (`tokens.rs`, `scanner.rs`)
+
+| Character | Token | Note |
+| --- | --- | --- |
+| `\|` | `Union` | |
+| `*` | `Star` | |
+| `(` | `LeftParen` | |
+| `)` | `RightParen` | |
+| `\x` | `Char(x)` | Backslash makes the next character literal (`\*`, `\(`, `\\` …) |
+| `\` at the very end | `Invalid` | No character left to escape; no grammar rule accepts this token, so the regex fails with the normal parse error |
+| anything else | `Char` | Including spaces; value stored as one byte (`u8`) |
+| end of input | `EOF` | Value `0xff` |
+| — | `NoOp` | Only the parser's initial placeholder before the first `advance()` |
+
+* The scanner stores the regex **reversed** and pops characters from the end
+  of the `String`, which is O(1) and avoids keeping an index.
+* There is no separate concatenation token: concatenation is implicit and is
+  recognised by the parser from the look-ahead token.
+* `main.rs` trims leading and trailing whitespace from the argument, so a
+  leading or trailing space must be written inside parentheses (`"(  )a"`).
+
+### 6.2 Grammar (`parser.rs`)
+
+The parser is a hand-written recursive-descent (LL(1)) parser with one token
+of look-ahead (`current_token`). Each non-terminal is one method:
+
+```
+<expr>    ->  <subexpr> EOF
+<subexpr> ->  <seq> '|' <subexpr> | <seq>
+<seq>     ->  <subseq> | ''
+<subseq>  ->  <star> <subseq> | <star>
+<star>    ->  <factor> '*' | <factor>
+<factor>  ->  '(' <subexpr> ')' | CHAR
+```
+
+* Precedence, from loosest to tightest: union `|`, concatenation, star `*`,
+  grouping `( )`. This falls out of the nesting of the productions.
+* Union and concatenation are built **right-associatively**
+  (`a|b|c` → `Union(a, Union(b, c))`, `abc` → `Concat(a, Concat(b, c))`).
+  Both operators are associative, so the language is the same.
+* `<star>` accepts at most one `*`; `a**` is a syntax error (write `(a*)*`).
+* `eat(expected)` consumes the current token or fails with the single error
+  message `Parsing error. Check the syntax of the regular expression.`
+  Unbalanced parentheses, a lone `*`, a stray `)` and trailing garbage all
+  end up here.
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','secondaryColor':'#2b2b2b','tertiaryColor':'#232323','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    expr["expr()"] --> subexpr["subexpr()"]
+    subexpr --> seq["seq()"]
+    subexpr -- "look-ahead '|'" --> subexpr
+    seq -- "look-ahead '(' or CHAR" --> subseq["subseq()"]
+    seq -- "otherwise" --> eps["ε placeholder<br/>Node::character(0x00)"]
+    subseq --> star["star()"]
+    subseq -- "look-ahead '(' or CHAR" --> subseq
+    star --> factor["factor()"]
+    factor -- "'('" --> subexpr
+
+    classDef fn fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef leaf fill:#242424,stroke:#6e6e6e,stroke-dasharray:4 3,color:#bdbdbd
+    class expr,subexpr,seq,subseq,star,factor fn
+    class eps leaf
+```
+
+### 6.3 AST (`ast.rs`)
+
+```rust
+pub enum Node {
+    Character { character: u8 },
+    Union  { left: Box<Node>, right: Box<Node> },
+    Concat { left: Box<Node>, right: Box<Node> },
+    Star   { operand: Box<Node> },
+}
+```
+
+AST of `a(b|c)*`:
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#6e6e6e','lineColor':'#bdbdbd','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart TB
+    c1["Concat"] --> a["Character 'a'"]
+    c1 --> s["Star"]
+    s --> u["Union"]
+    u --> b["Character 'b'"]
+    u --> c["Character 'c'"]
+
+    classDef op fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef lit fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    class c1,s,u op
+    class a,b,c lit
+```
+
+### 6.4 The empty string (ε)
+
+The grammar allows an empty `<seq>` (e.g. `()`, `a|`, or an empty regex).
+There is no ε node in the AST: `seq()` returns `Node::character(0x00)`, a
+transition on the **NUL byte**. Consequences:
+
+| Regex | Accepts `""`? | Why |
+| --- | --- | --- |
+| `()` | no | Matches exactly the one-byte string `"\0"` |
+| `()*` | yes | Star of the NUL character accepts zero repetitions |
+| `a\|` | no | `a` or `"\0"` |
+| `""` (empty regex) | no | Same as `()` |
+
+This is why the user guide tells users to write ε as `()*`. Since input
+lines from a terminal practically never contain NUL, the placeholder is
+invisible in normal use.
+
+## 7. NFA construction (Thompson)
+
+`Parser::expr()` calls `node.to_fragment(&mut Counter)` on the root, which
+recurses post-order over the tree. Each call returns an `NFAFragment` with a
+start state, a **set** of accept states and the transition table built so far.
+States are plain `i32` labels handed out by `Counter::new_state()`, starting
+from 2 (the counter starts at 1 and increments before returning).
+
+Combining two fragments uses `union_operator`, which merges the two
+transition tables (`create_skeleton` clones one table, `entry().or_insert`
+adds the other). State labels are globally unique, so the keys never collide.
+
+| Node | New states | Transitions added | Start | Accept states |
+| --- | --- | --- | --- | --- |
+| `Character(c)` | `l`, `r` | `l –c→ r` | `l` | `{r}` |
+| `Union(L, R)` | `s` | `s –ε→ L.start`, `s –ε→ R.start` | `s` | `L.accept ∪ R.accept` |
+| `Concat(L, R)` | — | `f –ε→ R.start` for each `f ∈ L.accept` | `L.start` | `R.accept` |
+| `Star(X)` | `s` | `s –ε→ X.start`, `f –ε→ X.start` for each `f ∈ X.accept` | `s` | `X.accept ∪ {s}` |
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#9a9a9a','lineColor':'#bdbdbd','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart LR
+    subgraph CH["Character c"]
+        direction LR
+        cl((l)) -- "c" --> cr(((r)))
+    end
+    subgraph UN["Union L | R"]
+        direction LR
+        us((s)) -- "ε" --> ul["L"]
+        us -- "ε" --> ur["R"]
+    end
+    subgraph CO["Concat L R"]
+        direction LR
+        cL["L"] -- "ε from each<br/>accept of L" --> cR["R"]
+    end
+    subgraph ST["Star X*"]
+        direction LR
+        ss(((s))) -- "ε" --> sx["X"]
+        sx -- "ε from each accept<br/>back to X.start" --> sx
+    end
+
+    classDef state fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef frag fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
+    class cl,cr,us,ss state
+    class ul,ur,cL,cR,sx frag
+```
+
+Double circles are accept states. Compared to textbook Thompson
+construction, fragments may have **several** accept states and Union/Star
+add only one new state instead of two; no extra ε-edges to a fresh final
+state are needed. The new start state of `Star` is itself accepting (zero
+repetitions) and is never re-entered by the loop, so `(ab)*` cannot accept
+partial repetitions.
+
+### Worked example: `a(b|c)*`
+
+Post-order construction gives `a` = 2→3, `b` = 4→5, `c` = 6→7, union start 8,
+star start 9:
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#9a9a9a','lineColor':'#bdbdbd','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+flowchart LR
+    start[" "] --> s2((2))
+    s2 -- "a" --> s3((3))
+    s3 -- "ε" --> s9(((9)))
+    s9 -- "ε" --> s8((8))
+    s8 -- "ε" --> s4((4))
+    s8 -- "ε" --> s6((6))
+    s4 -- "b" --> s5(((5)))
+    s6 -- "c" --> s7(((7)))
+    s5 -- "ε" --> s8
+    s7 -- "ε" --> s8
+
+    classDef state fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
+    classDef hidden fill:none,stroke:none
+    class s2,s3,s4,s5,s6,s7,s8,s9 state
+    class start hidden
+```
+
+Start state 2, accept states {5, 7, 9}. (The unit tests in `nfa.rs` and
+`dfa.rs` assert on these concrete labels for `ab`: start 2, accept 5.)
+
+## 8. DFA and matching
+
+### 8.1 ε-closure (`NFA::transform_transitions`)
+
+A breadth-first search over ε-edges (`find_transitions(state, None)`) from a
+set of states, with a `VecDeque` work list and a `visited` list. The result
+is collected into a `HashSet<i32>`. A missing table entry is an `Err`, which
+is treated as "no transitions" and skipped.
+
+### 8.2 Subset construction, lazily (`NFA::to_dfa`)
+
+A DFA state is a `HashSet<i32>` of NFA states. `to_dfa` computes only the
+start state (`ε-closure({start})`) and returns a `DFA` whose transition
+function is a closure:
+
+```
+δ_DFA(S, c) = ε-closure( ⋃_{s ∈ S} δ_NFA(s, c) )
+```
+
+The full DFA transition table is **never materialised**: each step of
+`Recognizer::accepts` calls the closure, which computes the next subset on
+the spot. This is effectively the "on-the-fly subset construction" (NFA
+simulation with state sets):
+
+* There is no up-front cost and no exponential blow-up in the number of DFA
+  states: only subsets actually reached by the input are ever built.
+* The price is that the same subsets are recomputed for every character of
+  every input string; there is no cache of seen `(set, symbol)` pairs.
+* The empty set acts as the dead state: once reached, it stays empty.
+* A DFA state accepts if it contains at least one NFA accept state
+  (`accept_states ∩ current ≠ ∅`).
+
+Reachable DFA states for the example `a(b|c)*`:
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#9a9a9a','lineColor':'#bdbdbd','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
+stateDiagram-v2
+    direction LR
+    S0: {2}
+    S1: {3,9,8,4,6} accept
+    S2: {5,8,4,6} accept
+    S3: {7,8,4,6} accept
+    D: ∅ dead
+
+    [*] --> S0
+    S0 --> S1: a
+    S0 --> D: other
+    S1 --> S2: b
+    S1 --> S3: c
+    S2 --> S2: b
+    S2 --> S3: c
+    S3 --> S2: b
+    S3 --> S3: c
+    S1 --> D: other
+    S2 --> D: other
+    S3 --> D: other
+    D --> D: any
+```
+
+### 8.3 Recognizer (`dfa.rs`)
+
+`DFA::recognizer()` creates a fresh `Recognizer` borrowing the DFA, with
+`current_state` set to the start set. `accepts(&[u8])` applies one transition
+per byte and checks the final set. A new recognizer is created for every
+input string, so matches are independent and the `Regex` is never mutated
+(`matches` takes `&self`).
+
+## 9. Error handling
+
+| Situation | Where | What the user sees |
+| --- | --- | --- |
+| No regex argument, unknown flag | clap | Usage message on stderr, exit code 1 |
+| Non-ASCII regex | `main.rs` | `Regular expression must contain valid ASCII characters only. Try again`, exit code 0 |
+| Syntax error | `Parser::eat` → `Regex::new` → `main.rs` | `Parsing error. Check the syntax of the regular expression.`, exit code 0 |
+| Regex ends in a single `\` | `Scanner` returns an `Invalid` token, `Parser::eat` rejects it | Same parse error as above, exit code 0 |
+| Non-ASCII test string | `Regex::matches` returns `Err`, `main.rs` handles it | `The string must contain valid ASCII characters only. Try again`; the loop continues with the next string |
+| Read error on stdin | `main.rs` | Panic `Did not enter a correct string` |
+
+Errors inside the engine are `Result<_, String>`; `main.rs` wraps argument
+handling in `Result<_, Box<dyn Error>>` (`MyResult`). `Regex::new` also
+checks for ASCII, which is redundant with the check in `main.rs` but keeps
+the facade safe on its own.
+
+## 10. Complexity
+
+Let *m* be the length of the regex and *n* the length of an input string.
+
+| Phase | Cost | Note |
+| --- | --- | --- |
+| Scanning, parsing | O(m) | One pass, one token of look-ahead; recursion depth grows with nesting and with the length of concatenations |
+| NFA construction | O(m) states, O(m²) time worst case | At most 2 states per character and 1 per `\|`/`*`; but `union_operator`/`create_skeleton` clone the whole transition table at every inner node |
+| DFA construction | O(m) | Only the start closure |
+| Matching one string | O(n · m²) worst case | Per byte: one lookup per NFA state in the set, then an ε-closure whose `visited` list uses a linear `contains` |
+
+Memory after compilation is O(m): the NFA table plus one state set per
+active recognizer.
+
+## 11. Known limitations
+
+* **`-t` skips the ASCII check**, and the scanner casts `char` to `u8`, so
+  non-ASCII characters are truncated in the token dump.
+* **NUL as ε**: a literal NUL byte in the input matches an empty group
+  (section 6.4).
+* `a**` is rejected rather than treated as `a*`.
+* No caching of DFA transitions (section 8.2); long inputs against large
+  regexes redo the same subset computations.
+* `rand` is listed under `[dependencies]` although only the tests use it
+  (cargo warns about it).
+
+## 12. Testing
+
+`cargo test` runs two kinds of tests: unit tests next to the code in
+`#[cfg(test)] mod tests` blocks (35 tests), and end-to-end tests in
+`tests/cli.rs` (4 tests) that run the compiled `rs-regex` binary with
+`assert_cmd`, feed it stdin and check stdout/stderr.
+
+| Module | Covers |
+| --- | --- |
+| `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
+| `parser.rs` | Each grammar method returns the right `Node` variant; `eat`/`advance`; `expr` produces an NFA; token printing |
+| `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start/accept sets |
+| `dfa.rs` | Step-by-step transitions, accept and reject for `ab` |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
+| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; a non-ASCII test string prints a message and the next string is still matched |
+
+`gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
+tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
+`tokens.rs` and `ast.rs` are excluded from the report, as are regions marked
+`grcov-excl-start` / `grcov-excl-stop` (the test modules) and `#[derive]` lines.
+
+## 13. Decisions
+
+**Language and scope**
+
+* Only union, concatenation, star and grouping are supported. They are
+  sufficient to express every regular language, and keeping the syntax
+  minimal keeps the grammar LL(1) and the parser small. Character classes,
+  `+` and `?` can be written with the basic operators (`(a|b|c)`, `aa*`,
+  `(a|()*)`), and anchors are not needed because matching is always
+  whole-string.
+* Matching is whole-string (language membership), not substring search,
+  because the program is an interpreter for a formal language, not a
+  `grep`.
+* ASCII only, so every symbol is one byte (`u8`), which keeps tokens and
+  transitions simple and makes the transition table keys small.
+
+**Structure**
+
+* A classic interpreter pipeline (scanner → parser → AST → back end) with
+  each stage in its own module, so each stage can be tested on its own.
+* A hand-written recursive-descent parser instead of a parser generator or
+  the shunting-yard algorithm: one method per grammar rule makes the code
+  read like the grammar.
+* `Regex` is a small facade, so `main.rs` does not need to know about
+  automata.
+
+**Automata**
+
+* Thompson construction through an explicit AST (rather than building the
+  NFA directly while parsing) keeps parsing and automaton construction
+  separate.
+* Fragments keep a *set* of accept states, which avoids extra ε-states for
+  union and star.
+* The DFA is built lazily with closures instead of a precomputed table.
+  This avoids the potential exponential number of DFA states and makes
+  compilation instant, at the cost of recomputing state sets per character.
+* Transition functions are stored as boxed closures (`Box<dyn Fn>`) that own
+  the previous stage, so ownership flows one way and no lifetimes or
+  reference counting are needed in the automaton types.
+
+**CLI**
+
+* The regex is given once on the command line and test strings are read
+  interactively, so one compiled automaton is reused for many inputs.
+* Two consecutive empty lines end the program, so a single empty line can
+  still be tested as the empty string.

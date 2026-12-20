@@ -15,7 +15,10 @@ impl Scanner {
     pub fn get_next_token(&mut self) -> Token {
         match self.regex.pop() {
             Some(c) => match c {
-                '\\' => Token::new(TokenType::Char, self.regex.pop().unwrap() as u8),
+                '\\' => match self.regex.pop() {
+                    Some(escaped) => Token::new(TokenType::Char, escaped as u8),
+                    None => Token::new(TokenType::Invalid, c as u8),
+                },
                 '|' => Token::new(TokenType::Union, c as u8),
                 '*' => Token::new(TokenType::Star, c as u8),
                 '(' => Token::new(TokenType::LeftParen, c as u8),
@@ -107,5 +110,29 @@ mod tests {
 
         let result = scanner.get_next_token();
         assert_eq!(result, token_eof);
+    }
+
+    #[test]
+    fn scanner_escaped_backslash() {
+        let mut scanner = Scanner::new("\\\\".to_string());
+        assert_eq!(
+            scanner.get_next_token(),
+            Token::new(TokenType::Char, '\\' as u8)
+        );
+        assert_eq!(scanner.get_next_token(), Token::new(TokenType::EOF, 0xff));
+    }
+
+    #[test]
+    fn scanner_trailing_backslash() {
+        let mut scanner = Scanner::new("a\\".to_string());
+        assert_eq!(
+            scanner.get_next_token(),
+            Token::new(TokenType::Char, 'a' as u8)
+        );
+        assert_eq!(
+            scanner.get_next_token(),
+            Token::new(TokenType::Invalid, '\\' as u8)
+        );
+        assert_eq!(scanner.get_next_token(), Token::new(TokenType::EOF, 0xff));
     }
 }

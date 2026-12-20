@@ -49,6 +49,20 @@ mod tests {
     }
 
     #[test]
+    fn trailing_backslash_fails() {
+        for regex in ["\\", "a\\", "(a|b)*\\", "a\\\\\\"] {
+            assert!(Regex::new(regex.to_string()).is_err(), "{}", regex);
+        }
+    }
+
+    #[test]
+    fn escaped_backslash() {
+        let dfa = Regex::new("a\\\\".to_string()).unwrap();
+        assert!(dfa.matches("a\\".to_string()).unwrap());
+        assert!(!dfa.matches("a".to_string()).unwrap());
+    }
+
+    #[test]
     fn fails3() {
         let regex = "asd";
         let dfa = Regex::new(regex.to_string()).unwrap();
