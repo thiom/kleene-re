@@ -2,14 +2,30 @@ use crate::nfa_fragment::NFAFragment;
 
 #[derive(Debug)]
 pub enum Node {
-    Character { character: u8 },
-    Union { left: Box<Node>, right: Box<Node> },
-    Concat { left: Box<Node>, right: Box<Node> },
-    Star { operand: Box<Node> },
+    /// The empty string (epsilon), e.g. `()` or the empty side of `a|`
+    Empty,
+    Character {
+        character: u8,
+    },
+    Union {
+        left: Box<Node>,
+        right: Box<Node>,
+    },
+    Concat {
+        left: Box<Node>,
+        right: Box<Node>,
+    },
+    Star {
+        operand: Box<Node>,
+    },
 }
 
 /// Abstract syntax tree (AST) nodes
 impl Node {
+    pub fn empty() -> Self {
+        Node::Empty
+    }
+
     pub fn character(character: u8) -> Self {
         Node::Character { character }
     }
@@ -40,6 +56,13 @@ impl Node {
     /// Recursively converts the AST into NFA fragments
     pub fn to_fragment(self, counter: &mut Counter) -> NFAFragment {
         match self {
+            // A single state that is both the start and an accept state:
+            // it accepts the empty string and nothing else
+            Node::Empty => {
+                let state = counter.new_state();
+                NFAFragment::new(state, vec![state].into_iter().collect())
+            }
+
             Node::Character { character } => {
                 let lhs = counter.new_state();
                 let rhs = counter.new_state();

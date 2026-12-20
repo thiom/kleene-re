@@ -1,7 +1,7 @@
 ## Compiling and running
 
 - [Install Rust and Cargo](https://www.rust-lang.org/tools/install)
-- inside **rs-regex** directory, run  
+- in the repository root (the **ascii-regex** directory), run  
 ```cargo run "<YOUR REGEX>"```  
 - or print instructions by running  
 ```cargo run -- --help```
@@ -19,7 +19,8 @@ The following operators are supported
 |Concatenation | ab | "a" followed by "b"|
 |Group | (a\|b)* | 0 or more "a" or "b"|
 
-- Empty string (epsilon) is represented by the combination ```()*```.
+- Empty string (epsilon) is represented by empty parentheses ```()```, or by leaving one side of a union empty: 
+```"(Hello)( world|)!"``` accepts "Hello!" and "Hello world!". An empty regex ```""``` accepts only the empty string.
 - If you want to add a space at the front or at the end of the regex, you need to wrap it inside parenthases. 
 So ```"(  )a"``` accepts " a" and ```"b(  )*"``` accepts "b", "b " and "b &nbsp; &nbsp; &nbsp;". 
 Spaces between characters are interpreted just as you'd expect, so ```"x y"``` accepts "x y", but not "xy".

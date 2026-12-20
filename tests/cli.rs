@@ -37,6 +37,29 @@ fn escaped_backslash_matches_a_backslash() {
 }
 
 #[test]
+fn empty_group_accepts_the_empty_string() {
+    // the first empty line is matched, the second one exits
+    cli()
+        .arg("()")
+        .write_stdin("\n\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ACCEPT"))
+        .stdout(predicate::str::contains("REJECT").not());
+}
+
+#[test]
+fn empty_regex_accepts_the_empty_string() {
+    cli()
+        .arg("")
+        .write_stdin("a\n\n\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("REJECT"))
+        .stdout(predicate::str::contains("ACCEPT"));
+}
+
+#[test]
 fn non_ascii_input_is_rejected_and_the_loop_continues() {
     cli()
         .arg("a")

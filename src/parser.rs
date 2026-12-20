@@ -98,7 +98,7 @@ impl Parser {
         match self.current_token.type_ {
             TokenType::LeftParen => self.subseq(),
             TokenType::Char => self.subseq(),
-            _ => Ok(Node::character(0x00)),
+            _ => Ok(Node::empty()),
         }
     }
 
@@ -190,6 +190,16 @@ mod tests {
         match node {
             Node::Character { character: _ } => assert!(true),
             _ => assert!(false),
+        }
+    }
+
+    #[test]
+    fn seq_empty() {
+        for regex in ["", ")", "|a"] {
+            let scanner = Scanner::new(regex.to_string());
+            let mut parser = Parser::new(scanner);
+            let node = parser.seq().unwrap();
+            assert!(matches!(node, Node::Empty), "{:?}", regex);
         }
     }
 

@@ -62,6 +62,81 @@ mod tests {
         assert!(!dfa.matches("a".to_string()).unwrap());
     }
 
+    /// Asserts that `regex` accepts every string in `accept` and rejects every
+    /// string in `reject`
+    fn check(regex: &str, accept: &[&str], reject: &[&str]) {
+        let dfa = Regex::new(regex.to_string()).unwrap();
+        for s in accept {
+            assert!(
+                dfa.matches(s.to_string()).unwrap(),
+                "{} should accept {:?}",
+                regex,
+                s
+            );
+        }
+        for s in reject {
+            assert!(
+                !dfa.matches(s.to_string()).unwrap(),
+                "{} should reject {:?}",
+                regex,
+                s
+            );
+        }
+    }
+
+    #[test]
+    fn empty_group_is_epsilon() {
+        check("()", &[""], &["\0", "a", " "]);
+        check("(())", &[""], &["\0", "a"]);
+        check("()()", &[""], &["\0", "\0\0"]);
+    }
+
+    #[test]
+    fn empty_regex_is_epsilon() {
+        check("", &[""], &["\0", "a"]);
+    }
+
+    #[test]
+    fn star_of_empty_is_epsilon() {
+        check("()*", &[""], &["\0", "a"]);
+        check("(()*)*", &[""], &["\0", "a"]);
+    }
+
+    #[test]
+    fn empty_side_of_union() {
+        check("a|", &["a", ""], &["\0", "aa", "b"]);
+        check("|a", &["a", ""], &["\0", "aa"]);
+        check("(a|)b", &["ab", "b"], &["a", "\0b", ""]);
+        check("(|)", &[""], &["\0"]);
+    }
+
+    #[test]
+    fn empty_in_concatenation() {
+        check("a()b", &["ab"], &["a\0b", "a", "b", ""]);
+        check("()a", &["a"], &["\0a", ""]);
+        check("a()", &["a"], &["a\0", ""]);
+    }
+
+    #[test]
+    fn empty_inside_star() {
+        check("(()|a)*", &["", "a", "aaa"], &["\0", "b"]);
+        check("(a|())*b", &["b", "ab", "aaab"], &["", "a", "\0b"]);
+    }
+
+    #[test]
+    fn optional_word() {
+        check(
+            "(Hello)( world|)!",
+            &["Hello!", "Hello world!"],
+            &["Hello", "Hello world", "Hello\0!"],
+        );
+        check(
+            "(Hello)( world|()*)!",
+            &["Hello!", "Hello world!"],
+            &["Hello world world!"],
+        );
+    }
+
     #[test]
     fn fails3() {
         let regex = "asd";

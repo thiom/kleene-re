@@ -262,6 +262,7 @@ classDiagram
 
     class Node {
         <<enumeration>>
+        Empty
         Character(character: u8)
         Union(left, right)
         Concat(left, right)
@@ -509,7 +510,7 @@ flowchart TB
     subexpr --> seq["seq()"]
     subexpr -- "look-ahead '|'" --> subexpr
     seq -- "look-ahead '(' or CHAR" --> subseq["subseq()"]
-    seq -- "otherwise" --> eps["ε placeholder<br/>Node::character(0x00)"]
+    seq -- "otherwise" --> eps["ε<br/>Node::Empty"]
     subseq --> star["star()"]
     subseq -- "look-ahead '(' or CHAR" --> subseq
     star --> factor["factor()"]
@@ -525,6 +526,7 @@ flowchart TB
 
 ```rust
 pub enum Node {
+    Empty,                         // ε, the empty string
     Character { character: u8 },
     Union  { left: Box<Node>, right: Box<Node> },
     Concat { left: Box<Node>, right: Box<Node> },
@@ -551,20 +553,21 @@ flowchart TB
 
 ### 6.4 The empty string (ε)
 
-The grammar allows an empty `<seq>` (e.g. `()`, `a|`, or an empty regex).
-There is no ε node in the AST: `seq()` returns `Node::character(0x00)`, a
-transition on the **NUL byte**. Consequences:
+The grammar allows an empty `<seq>`, and `seq()` then returns
+`Node::Empty`. Its NFA fragment is a single state that is both the start and
+an accept state, with no transitions (section 7), so it accepts exactly the
+empty string. ε can be written in several ways:
 
-| Regex | Accepts `""`? | Why |
-| --- | --- | --- |
-| `()` | no | Matches exactly the one-byte string `"\0"` |
-| `()*` | yes | Star of the NUL character accepts zero repetitions |
-| `a\|` | no | `a` or `"\0"` |
-| `""` (empty regex) | no | Same as `()` |
+| Regex | Language |
+| --- | --- |
+| `()` | `{""}` |
+| `()*` | `{""}` (star of ε is ε) |
+| `a\|` or `\|a` | `{"a", ""}` |
+| `(Hello)( world\|)!` | `{"Hello!", "Hello world!"}` |
+| `""` (empty regex) | `{""}` |
 
-This is why the user guide tells users to write ε as `()*`. Since input
-lines from a terminal practically never contain NUL, the placeholder is
-invisible in normal use.
+No input byte is reserved for ε, so every ASCII byte, NUL included, is an
+ordinary character.
 
 ## 7. NFA construction (Thompson)
 
@@ -580,6 +583,7 @@ adds the other). State labels are globally unique, so the keys never collide.
 
 | Node | New states | Transitions added | Start | Accept states |
 | --- | --- | --- | --- | --- |
+| `Empty` | `s` | — | `s` | `{s}` |
 | `Character(c)` | `l`, `r` | `l –c→ r` | `l` | `{r}` |
 | `Union(L, R)` | `s` | `s –ε→ L.start`, `s –ε→ R.start` | `s` | `L.accept ∪ R.accept` |
 | `Concat(L, R)` | — | `f –ε→ R.start` for each `f ∈ L.accept` | `L.start` | `R.accept` |
@@ -588,6 +592,10 @@ adds the other). State labels are globally unique, so the keys never collide.
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#1e1e1e','primaryColor':'#2b2b2b','primaryTextColor':'#e6e6e6','primaryBorderColor':'#9a9a9a','lineColor':'#bdbdbd','clusterBkg':'#232323','clusterBorder':'#5a5a5a','edgeLabelBackground':'#1e1e1e','fontFamily':'ui-sans-serif, system-ui, -apple-system, sans-serif','fontSize':'14px'}}}%%
 flowchart LR
+    subgraph EM["Empty ε"]
+        direction LR
+        es(((s)))
+    end
     subgraph CH["Character c"]
         direction LR
         cl((l)) -- "c" --> cr(((r)))
@@ -609,7 +617,7 @@ flowchart LR
 
     classDef state fill:#2b2b2b,stroke:#d0d0d0,color:#f0f0f0
     classDef frag fill:#3a3a3a,stroke:#9a9a9a,color:#f0f0f0
-    class cl,cr,us,ss state
+    class es,cl,cr,us,ss state
     class ul,ur,cL,cR,sx frag
 ```
 
@@ -749,8 +757,6 @@ active recognizer.
 
 * **`-t` skips the ASCII check**, and the scanner casts `char` to `u8`, so
   non-ASCII characters are truncated in the token dump.
-* **NUL as ε**: a literal NUL byte in the input matches an empty group
-  (section 6.4).
 * `a**` is rejected rather than treated as `a*`.
 * No caching of DFA transitions (section 8.2); long inputs against large
   regexes redo the same subset computations.
@@ -760,18 +766,18 @@ active recognizer.
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (35 tests), and end-to-end tests in
-`tests/cli.rs` (4 tests) that run the compiled `rs-regex` binary with
+`#[cfg(test)] mod tests` blocks (43 tests), and end-to-end tests in
+`tests/cli.rs` (6 tests) that run the compiled `rs-regex` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
 | Module | Covers |
 | --- | --- |
 | `scanner.rs` | Token stream for concatenation, star, groups and union; escaped backslash; trailing backslash gives `Invalid` |
-| `parser.rs` | Each grammar method returns the right `Node` variant; `eat`/`advance`; `expr` produces an NFA; token printing |
+| `parser.rs` | Each grammar method returns the right `Node` variant, including `Empty` for an empty sequence; `eat`/`advance`; `expr` produces an NFA; token printing |
 | `nfa.rs` | Start and accept state labels for `ab`; a concrete transition for `a(b\|c)`; ε-closure of `a\|b`; DFA start/accept sets |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab` |
-| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; a non-ASCII test string prints a message and the next string is still matched |
+| `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
+| `tests/cli.rs` | The binary: trailing and lone backslash print the parse error without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII test string prints a message and the next string is still matched |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
