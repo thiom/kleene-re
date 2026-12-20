@@ -75,6 +75,11 @@ fn print_tokens_still_works_for_ascii() {
 }
 
 #[test]
+fn print_tokens_of_empty_regex_prints_nothing() {
+    cli().args(["", "-t"]).assert().success().stdout("");
+}
+
+#[test]
 fn empty_group_accepts_the_empty_string() {
     // the first empty line is matched, the second one exits
     cli()

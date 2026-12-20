@@ -43,16 +43,12 @@ impl Parser {
     }
 
     /// Reads the rest of the regex and returns its tokens (for `-t`)
+    /// EOF only marks the end and is not included
     pub fn tokens(&mut self) -> Vec<Token> {
-        let mut tokens = vec![self.current_token.clone()];
-        self.current_token = self.scanner.get_next_token();
-        loop {
-            let token = self.current_token.clone();
-            if let TokenType::EOF = token.type_ {
-                break;
-            }
-            tokens.push(token);
-            self.current_token = self.scanner.get_next_token();
+        let mut tokens = Vec::new();
+        while self.current_token.type_ != TokenType::EOF {
+            tokens.push(self.current_token.clone());
+            self.advance();
         }
         tokens
     }
@@ -282,6 +278,12 @@ mod tests {
                 TokenType::Star,
             ]
         );
+    }
+
+    #[test]
+    fn tokens_of_empty_regex() {
+        let mut parser = Parser::new(Scanner::new(String::new()));
+        assert!(parser.tokens().is_empty());
     }
 
     #[test]
