@@ -141,7 +141,9 @@ printf 'a\nabc\nb\n' | ./target/release/kleene-re 'a(b|c)*'
 ```
 
 This prints one answer per line, here `ACCEPT`, `ACCEPT` and `REJECT`, and
-the program ends with the input. A last line without a newline is tested
+the program ends with the input. With piped input, empty lines don't end the
+program: every line, including empty ones, is tested, so a file of test
+strings is always read to the end. A last line without a newline is tested
 too.
 
 ## 4. Examples

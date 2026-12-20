@@ -155,9 +155,10 @@ fn empty_line_is_still_tested_before_end_of_input() {
 }
 
 #[test]
-fn two_empty_lines_still_end_the_program() {
-    // the line after the two empty lines is never read
-    assert_eq!(answers("a", "\n\na\n"), ["REJECT"]);
+fn blank_lines_in_piped_input_do_not_stop_it() {
+    // stdin is a pipe here, not a terminal, so only the end of input stops
+    // reading; the two-empty-lines rule is tested in main.rs
+    assert_eq!(answers("a", "\n\na\n"), ["REJECT", "REJECT", "ACCEPT"]);
 }
 
 #[test]

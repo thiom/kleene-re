@@ -16,8 +16,8 @@ of formal language theory. The user gives one regular expression as a
 command-line argument; the program compiles it into a finite automaton and
 then reads strings from standard input one by one, answering `ACCEPT` or
 `REJECT` depending on whether the string belongs to the language the
-expression defines. Two consecutive empty lines, or the end of input, end
-the program.
+expression defines. The program ends at the end of input; in a terminal,
+two consecutive empty lines also end it.
 
 Only the three fundamental operators (union, concatenation and Kleene star)
 plus grouping are supported, and only ASCII input is accepted. There is no
@@ -195,7 +195,7 @@ flowchart TB
 
 | Component | Responsibility | Knows about |
 | --- | --- | --- |
-| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop after two empty lines or at end of input | `Regex`, and `Scanner` + `Parser` for `-t` |
+| CLI (`main.rs`) | Parse arguments, reject non-ASCII regexes, prompt and read lines, print the verdict, stop at end of input (or, in a terminal, after two empty lines) | `Regex`, and `Scanner` + `Parser` for `-t` |
 | `Regex` | The only entry point for compiling and matching; hides the pipeline | `Scanner`, `Parser`, `DFA` |
 | `Scanner` | Turn characters into tokens; a backslash makes the next character a literal | `Token` |
 | `Parser` | Check the syntax against the grammar (section 6), build the AST, start the NFA construction | `Scanner`, `Node`, `Counter`, `NFA` |
@@ -377,7 +377,7 @@ sequenceDiagram
     CLI->>CLI: get_args() (clap), trim regex
 
     alt regex is not ASCII
-        CLI-->>User: "Regular expression must contain valid ASCII characters only", exit
+        CLI-->>User: stderr: "Regular expression must contain valid ASCII characters only.", exit 1
     else -t / --print_tokens
         CLI->>CLI: Scanner + Parser::tokens()
         CLI-->>User: Token(Char, a) ... (one per line), exit
@@ -385,14 +385,15 @@ sequenceDiagram
         CLI->>Regex: Regex::new(regex)
         alt syntax error
             Regex-->>CLI: Err("Parsing error. ...")
-            CLI-->>User: print error, exit
+            CLI-->>User: stderr: error, exit 1
         else compiled
             Regex-->>CLI: Ok(regex)
             CLI-->>User: "Regex read successfully"
-            loop until two consecutive empty lines or end of input
+            CLI->>CLI: interactive = stdin is a terminal
+            loop test_strings(): until end of input (or two empty lines if interactive)
                 CLI-->>User: prompt + current regex
                 User->>CLI: line (\n, \r\n stripped)
-                opt end of input (0 bytes read) or second empty line in a row
+                opt end of input (0 bytes read), or interactive and second empty line in a row
                     CLI-->>User: exit
                 end
                 CLI->>Regex: matches(line)
@@ -406,8 +407,16 @@ sequenceDiagram
     end
 ```
 
-Note that the first empty line *is* matched (an empty string is a valid test
-input, e.g. for `a*`); only the second consecutive one exits. End of input
+The loop is the function `test_strings`, which takes the input, the output
+and the `interactive` flag as parameters, so unit tests can run it on a
+string in either mode.
+
+Only when stdin is a terminal (`IsTerminal`) do two consecutive empty lines
+end the program. The first empty line *is* matched (an empty string is a
+valid test input, e.g. for `a*`); only the second consecutive one exits.
+Piped input is always read to the end, so blank lines in a file of test
+strings are tested as empty strings instead of silently cutting the file
+short. End of input
 (Ctrl-D in a terminal, or the end of piped input) is told apart from an empty
 line by `read_line` returning 0 bytes instead of 1 (`"\n"`), and exits at
 once without testing anything, so piped input gets exactly one answer per
@@ -852,7 +861,7 @@ strings (18,000 cases).
 ## 12. Testing
 
 `cargo test` runs two kinds of tests: unit tests next to the code in
-`#[cfg(test)] mod tests` blocks (59 tests), and end-to-end tests in
+`#[cfg(test)] mod tests` blocks (64 tests), and end-to-end tests in
 `tests/cli.rs` (20 tests) that run the compiled `kleene-re` binary with
 `assert_cmd`, feed it stdin and check stdout/stderr.
 
@@ -864,7 +873,8 @@ strings (18,000 cases).
 | `nfa_fragment.rs` | `union_all` (two and five alternatives), `concat` and `star` build the right start state, accept states and transitions; combining keeps every transition whichever side has the bigger table |
 | `dfa.rs` | Step-by-step transitions, accept and reject for `ab`; only the start state is built up front; `a(b\|c)*` reaches exactly its 4 live states plus the dead state, even over a 20,000-character input; cached transitions give the same answers when run again; the dead state stops matching early |
 | `regex.rs` | Whole pipeline: syntax error, trailing backslash, escaped backslash, ε (`()`, empty regex, `()*`, empty side of a union, ε inside concatenation and star, NUL is not ε), repeated stars and stray stars, large regexes (400-character concatenation, 520-way union, 100 starred groups), long flat regexes (20,000-character concatenation, 20,800-way union), nesting exactly at the 200-level limit in four shapes (groups, stars, unions, concatenations) and one level over it, non-ASCII regex and input, upper/lower case, escapes, an integer-literal regex with accept/reject lists; randomised strings (up to ~1000 chars) generated with `rand` against `[a-z]*`-style and `[a-z]*[A-Z]*[a-z]*`-style regexes and random integers |
-| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and two empty lines still end the program |
+| `main.rs` | `test_strings` in both modes: in a terminal two empty lines stop reading but one empty line is tested; piped input is read to the end; end of input stops both; CRLF line endings |
+| `tests/cli.rs` | The binary: regex errors (trailing or lone backslash, unbalanced parentheses, non-ASCII, too deep nesting) go to stderr with exit code 1 and nothing on stdout, without a panic; an escaped backslash matches; `()` and the empty regex accept an empty line; a non-ASCII or invalid UTF-8 test string prints a message and the next string is still matched; `-t` rejects a non-ASCII regex and still prints tokens for an ASCII one; closing the output pipe early ends the program quietly with exit code 0; `--help` describes the program and its syntax; `--version` matches `Cargo.toml`; piped input gets exactly one answer per line, a last line without a newline is tested, empty input gets no answers, an empty line before end of input is still tested, and blank lines in piped input do not stop it |
 
 `gen_coverage.sh` rebuilds with `RUSTFLAGS=-Cinstrument-coverage`, runs the
 tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
@@ -921,6 +931,7 @@ tests and calls `grcov` to write an HTML report to `coverage/`. `main.rs`,
 
 * The regex is given once on the command line and test strings are read
   interactively, so one compiled automaton is reused for many inputs.
-* Two consecutive empty lines end the program, so a single empty line can
-  still be tested as the empty string. End of input also ends it, so the
-  program works in a pipeline.
+* In a terminal, two consecutive empty lines end the program, so a single
+  empty line can still be tested as the empty string. Piped input ends only
+  at end of input, so the program works in a pipeline and never skips part
+  of a file.
