@@ -1,3 +1,4 @@
+use crate::charset::{self, CharSet};
 use crate::nfa_fragment::NFAFragment;
 
 /// Abstract syntax tree (AST) nodes.
@@ -7,13 +8,15 @@ use crate::nfa_fragment::NFAFragment;
 /// gives a flat tree. Only parentheses nest, and the parser limits how deep
 /// (`Parser::MAX_DEPTH`), so walking or dropping the tree cannot overflow the
 /// stack.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Node {
     /// The empty string (epsilon), e.g. `()` or the empty side of `a|`
     Empty,
     Character {
         character: u8,
     },
+    /// Any one character of a set: `.` or `[...]` in the extended syntax
+    Class(CharSet),
     /// '|' operator with two or more alternatives
     Union(Vec<Node>),
     /// Concatenation of two or more items, such as 'abc'
@@ -57,6 +60,43 @@ impl Node {
         }
     }
 
+    /// x{min,max} (no upper limit if `max` is None), written with the basic
+    /// operators: x+ = xx*, x? = (x|), x{2,4} = xx(x|)(x|), x{2,} = xxx*.
+    /// The copies sit side by side in one concatenation, so the tree gets no
+    /// deeper. Fails if the result would have more than `MAX_SIZE`
+    /// positions
+    pub fn repeat(self, min: u32, max: Option<u32>) -> Result<Node, usize> {
+        let copies = min.max(max.unwrap_or(0)) as usize + max.is_none() as usize;
+        let size = self.size().saturating_mul(copies);
+        if size > MAX_SIZE {
+            return Err(size);
+        }
+        let mut items: Vec<Node> = (0..min).map(|_| self.clone()).collect();
+        match max {
+            None => items.push(Node::star(self)),
+            Some(max) => {
+                let optional = Node::union(vec![self, Node::empty()]);
+                items.extend((min..max).map(|_| optional.clone()));
+            }
+        }
+        Ok(match items.len() {
+            0 => Node::empty(),
+            _ => Node::concat(items),
+        })
+    }
+
+    /// The number of positions (characters, classes and empty strings): the
+    /// NFA has about twice as many states
+    pub fn size(&self) -> usize {
+        match self {
+            Node::Empty | Node::Character { .. } | Node::Class(_) => 1,
+            Node::Union(nodes) | Node::Concat(nodes) => {
+                nodes.iter().map(Node::size).fold(0, usize::saturating_add)
+            }
+            Node::Star { operand } => operand.size(),
+        }
+    }
+
     /// Converts the AST into NFA fragments. Recursion only goes as deep as
     /// the nesting of the tree; the operands of a union or concatenation
     /// are handled in a loop.
@@ -74,6 +114,17 @@ impl Node {
                 let rhs = counter.new_state();
                 let mut fragment = NFAFragment::new(lhs, vec![rhs].into_iter().collect());
                 fragment.create_transition(lhs, Some(character), rhs);
+                fragment
+            }
+
+            // Like a character, with one transition for each character
+            Node::Class(set) => {
+                let lhs = counter.new_state();
+                let rhs = counter.new_state();
+                let mut fragment = NFAFragment::new(lhs, vec![rhs].into_iter().collect());
+                for character in charset::chars(set) {
+                    fragment.create_transition(lhs, Some(character), rhs);
+                }
                 fragment
             }
 
@@ -106,6 +157,12 @@ impl Node {
         }
     }
 }
+
+/// The most positions a regex may have after `+`, `?` and `{n,m}` are
+/// written out, e.g. `(a{1000}){10}` but not `(a{1000}){100}`. Operations
+/// on the complete automaton (--stats, --count, ...) can need a state per
+/// position, with a column for each character the regex tells apart
+pub const MAX_SIZE: usize = 10_000;
 
 /// Used for labeling the states
 pub struct Counter {

@@ -34,6 +34,10 @@ The star binds tightest and union loosest, so `ab*` means `a(b*)` and `ab|c`
 means `(ab)|c`. A string is accepted only if the **whole** string matches.
 Regexes and test strings must be ASCII.
 
+With `-E` (extended syntax) the usual shorthands work too: `.`, `[a-z]`,
+`[^ab]`, `x+`, `x?` and `x{2,5}`. They are written out with the three
+operators above as the regex is read, so the theory stays the same.
+
 It can also list the shortest strings of a regex's language
 (`--examples N`), draw its NFA, DFA or minimal DFA (`--graph`, as Graphviz or
 Mermaid), count their states (`--stats`), combine it with other regexes
@@ -90,6 +94,7 @@ cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -n 5   # strings without "aa"
 cargo run -- '(a|b)*' -c 100    # count the strings of length 100 (exactly)
 cargo run -- '(a|b)*' --minus '(a|b)*aa(a|b)*' -r     # a regex for the result
 cargo run -- '(0|1)*0' -x < lines.txt                 # print the lines that match
+cargo run -- -E '[a-z]+[0-9]{2}' -n 3                 # extended syntax
 cargo run -- --help             # options
 cargo build --release           # optimised binary: target/release/kleene-re
 ```

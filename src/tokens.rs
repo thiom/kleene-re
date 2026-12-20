@@ -1,3 +1,4 @@
+use crate::charset::{class_text, CharSet};
 use std::fmt::{self, Display, Formatter};
 
 #[derive(Debug, Copy, PartialOrd, PartialEq, Clone)]
@@ -9,9 +10,25 @@ pub enum TokenType {
     Union,
     NoOp,
     /// Malformed input, e.g. a backslash at the end of the regex.
-    /// No grammar rule accepts it, so it always ends in a parse error.
+    /// No grammar rule accepts it, so it always ends in a parse error;
+    /// `Scanner::error` says what is wrong
     Invalid,
     EOF,
+    // The rest only come from the extended syntax (-E)
+    /// `.`: any ASCII character
+    Dot,
+    /// `[...]` or `[^...]`, as the set of characters it matches
+    Class(CharSet),
+    /// `+`: one or more
+    Plus,
+    /// `?`: zero or one
+    Question,
+    /// `{n}`, `{n,}`, `{n,m}` or `{,m}`: at least `min`, at most `max`
+    /// (no limit if `None`)
+    Repeat {
+        min: u32,
+        max: Option<u32>,
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -28,6 +45,58 @@ impl Token {
 
 impl Display for Token {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        write!(f, "Token({:?}, {})", self.type_, self.value as char)
+        match self.type_ {
+            TokenType::Class(set) => write!(f, "Token(Class, {})", class_text(set)),
+            TokenType::Repeat { min, max } => {
+                let text = match max {
+                    Some(max) if max == min => format!("{{{}}}", min),
+                    Some(max) => format!("{{{},{}}}", min, max),
+                    None => format!("{{{},}}", min),
+                };
+                write!(f, "Token(Repeat, {})", text)
+            }
+            other => write!(f, "Token({:?}, {})", other, self.value as char),
+        }
     }
 }
+
+//grcov-excl-start
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(chars: &[u8]) -> CharSet {
+        chars.iter().fold(0, |set, &c| set | 1 << c)
+    }
+
+    #[test]
+    fn extended_tokens_are_shown_as_written() {
+        let show = |type_| Token::new(type_, b'{').to_string();
+        assert_eq!(show(TokenType::Class(set(b"abc"))), "Token(Class, [a-c])");
+        assert_eq!(
+            show(TokenType::Repeat {
+                min: 2,
+                max: Some(2)
+            }),
+            "Token(Repeat, {2})"
+        );
+        assert_eq!(
+            show(TokenType::Repeat {
+                min: 2,
+                max: Some(5)
+            }),
+            "Token(Repeat, {2,5})"
+        );
+        assert_eq!(
+            show(TokenType::Repeat { min: 2, max: None }),
+            "Token(Repeat, {2,})"
+        );
+        assert_eq!(
+            Token::new(TokenType::Dot, b'.').to_string(),
+            "Token(Dot, .)"
+        );
+    }
+}
+
+//grcov-excl-stop

@@ -2,7 +2,9 @@
 //! elimination
 
 use crate::automaton::Automaton;
+use crate::charset::{self, CharSet, ALL};
 use crate::parser::Parser;
+use crate::scanner::Syntax;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
@@ -18,24 +20,41 @@ enum Expr {
     /// ε: the empty string
     Empty,
     Char(u8),
-    /// Two or more alternatives, sorted, no duplicates, no nested unions
+    /// One of two or more characters: a class in the extended syntax, a
+    /// union of characters in the classic one
+    Set(CharSet),
+    /// Two or more alternatives, sorted, no duplicates, no nested unions,
+    /// at most one `Char` or `Set` (characters are merged into one set)
     Union(Rc<Vec<Expr>>),
     /// Two or more items, no nested concatenations, no ε
     Concat(Rc<Vec<Expr>>),
     Star(Rc<Expr>),
 }
 
-/// r | s, simplified: ∅ disappears, nested unions are flattened, duplicates
-/// removed, and ε is dropped when another alternative is a star (which
-/// already contains ε)
+/// r | s, simplified: ∅ disappears, nested unions are flattened, single
+/// characters are merged into one set, duplicates removed, and ε is dropped
+/// when another alternative is a star (which already contains ε)
 fn union(r: Expr, s: Expr) -> Expr {
     let mut alternatives = Vec::new();
+    let mut characters: CharSet = 0;
     for e in [r, s] {
-        match e {
-            Expr::Nothing => {}
-            Expr::Union(inner) => alternatives.extend(inner.iter().cloned()),
-            other => alternatives.push(other),
+        let parts = match e {
+            Expr::Nothing => continue,
+            Expr::Union(inner) => inner.iter().cloned().collect(),
+            other => vec![other],
+        };
+        for part in parts {
+            match part {
+                Expr::Char(c) => characters |= 1 << c,
+                Expr::Set(set) => characters |= set,
+                other => alternatives.push(other),
+            }
         }
+    }
+    match characters.count_ones() {
+        0 => {}
+        1 => alternatives.push(Expr::Char(characters.trailing_zeros() as u8)),
+        _ => alternatives.push(Expr::Set(characters)),
     }
     alternatives.sort();
     alternatives.dedup();
@@ -96,7 +115,8 @@ pub enum ToRegexError {
     /// The language has no strings, and the syntax has no regex for that
     EmptyLanguage,
     /// The language uses characters that have no column of their own
-    /// ("other"): writing them out needs a union of up to 128 characters
+    /// ("other"): writing them out needs a union of up to 128 characters.
+    /// Only in the classic syntax; the extended one has `[^...]`
     OtherCharacters,
     /// The regex would be longer than `MAX_LENGTH` characters
     TooLong,
@@ -189,7 +209,10 @@ impl Graph {
 /// new start and end are left, the label between them is the regex. The
 /// state with the fewest paths through it goes first, which keeps the
 /// result shorter.
-pub fn to_regex(automaton: &Automaton) -> Result<String, ToRegexError> {
+///
+/// In the extended syntax the result uses classes (`[a-z]`, `[^ab]`, `.`),
+/// `r?` and `r+`; in the classic syntax only the basic operators.
+pub fn to_regex(automaton: &Automaton, syntax: Syntax) -> Result<String, ToRegexError> {
     let minimal = automaton.minimized();
     let live = minimal.live();
     if !live[Automaton::START] {
@@ -198,6 +221,8 @@ pub fn to_regex(automaton: &Automaton) -> Result<String, ToRegexError> {
     let mut graph = Graph::new(minimal.len() + 2);
     let (start, end) = (minimal.len(), minimal.len() + 1);
     graph.add(start, Automaton::START, Expr::Empty, 2)?;
+    // The characters of the "other" column, if there is one
+    let other: CharSet = ALL & !minimal.symbols.iter().fold(0, |set, &c| set | 1 << c);
     for state in (0..minimal.len()).filter(|&s| live[s]) {
         if minimal.accepting[state] {
             graph.add(state, end, Expr::Empty, 2)?;
@@ -208,6 +233,10 @@ pub fn to_regex(automaton: &Automaton) -> Result<String, ToRegexError> {
             }
             match minimal.symbols.get(column) {
                 Some(&character) => graph.add(state, target, Expr::Char(character), 2)?,
+                None if syntax == Syntax::Extended => {
+                    let length = charset::class_text(other).len();
+                    graph.add(state, target, Expr::Set(other), length)?
+                }
                 None => return Err(ToRegexError::OtherCharacters),
             }
         }
@@ -242,22 +271,28 @@ pub fn to_regex(automaton: &Automaton) -> Result<String, ToRegexError> {
         None | Some(Expr::Nothing) => return Err(ToRegexError::EmptyLanguage),
         // ε alone would print as an empty regex, which is easy to miss
         Some(Expr::Empty) => "()".to_string(),
-        Some(regex) => print(&regex, Level::Union),
+        Some(regex) => print(&regex, Level::Union, syntax),
     };
     // A regex the program itself cannot read back is no use
-    if nesting(&text) > Parser::MAX_DEPTH {
+    if nesting(&text, syntax) > Parser::MAX_DEPTH {
         return Err(ToRegexError::TooDeep);
     }
     Ok(text)
 }
 
-/// The deepest nesting of parentheses in a regex (escaped ones do not count)
-fn nesting(text: &str) -> usize {
+/// The deepest nesting of parentheses in a regex (escaped ones, and in the
+/// extended syntax those inside a class, do not count). Only used on regexes
+/// printed by `print`, which escapes every `]` inside a class
+fn nesting(text: &str, syntax: Syntax) -> usize {
     let (mut depth, mut deepest, mut escaped) = (0usize, 0, false);
+    let mut in_class = false;
     for c in text.chars() {
         match c {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
+            '[' if syntax == Syntax::Extended => in_class = true,
+            ']' => in_class = false,
+            _ if in_class => {}
             '(' => {
                 depth += 1;
                 deepest = deepest.max(depth);
@@ -279,20 +314,47 @@ enum Level {
     Star,
 }
 
-fn print(e: &Expr, level: Level) -> String {
+fn print(e: &Expr, level: Level, syntax: Syntax) -> String {
+    let extended = syntax == Syntax::Extended;
     match e {
         // ∅ never reaches the printer: it disappears in union and concat,
         // and an empty result is reported as an error
         Expr::Nothing => unreachable!("∅ is never printed"),
         Expr::Empty => "()".to_string(),
-        Expr::Char(c) => escaped(*c),
+        Expr::Char(c) => escaped(*c, syntax),
+        Expr::Set(set) if extended => charset::class_text(*set),
+        Expr::Set(set) => {
+            let text = charset::chars(*set)
+                .map(|c| escaped(c, syntax))
+                .collect::<Vec<_>>()
+                .join("|");
+            if level == Level::Union {
+                text
+            } else {
+                format!("({})", text)
+            }
+        }
+        // r? for r | ε, and (r|s)? for r | s | ε
+        Expr::Union(alternatives) if extended && alternatives.contains(&Expr::Empty) => {
+            let rest: Vec<&Expr> = alternatives.iter().filter(|a| **a != Expr::Empty).collect();
+            match rest.as_slice() {
+                [single] => format!("{}?", print(single, Level::Star, syntax)),
+                _ => format!(
+                    "({})?",
+                    rest.iter()
+                        .map(|a| print(a, Level::Union, syntax))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ),
+            }
+        }
         Expr::Union(alternatives) => {
             // ε is written as an empty alternative, last: (color|colour)
             // stays as it is, and (u|ε) becomes (u|)
             let mut parts: Vec<String> = alternatives
                 .iter()
                 .filter(|a| **a != Expr::Empty)
-                .map(|a| print(a, Level::Union))
+                .map(|a| print(a, Level::Union, syntax))
                 .collect();
             if alternatives.contains(&Expr::Empty) {
                 parts.push(String::new());
@@ -305,22 +367,57 @@ fn print(e: &Expr, level: Level) -> String {
             }
         }
         Expr::Concat(items) => {
-            let text: String = items.iter().map(|i| print(i, Level::Concat)).collect();
+            let text: String = if extended {
+                print_with_plus(items, syntax).concat()
+            } else {
+                items
+                    .iter()
+                    .map(|i| print(i, Level::Concat, syntax))
+                    .collect()
+            };
             if level == Level::Star {
                 format!("({})", text)
             } else {
                 text
             }
         }
-        Expr::Star(operand) => format!("{}*", print(operand, Level::Star)),
+        Expr::Star(operand) => format!("{}*", print(operand, Level::Star, syntax)),
     }
+}
+
+/// The items of a concatenation, printed, with r r* written as r+ (also
+/// when r is itself a concatenation: ab(ab)* is (ab)+)
+fn print_with_plus(items: &[Expr], syntax: Syntax) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    // items[first_free..] have one part each, so they can still be merged
+    let mut first_free = 0;
+    for (i, item) in items.iter().enumerate() {
+        if let Expr::Star(operand) = item {
+            let repeated: &[Expr] = match &**operand {
+                Expr::Concat(inner) => inner,
+                single => std::slice::from_ref(single),
+            };
+            let k = repeated.len();
+            if i >= first_free + k && items[i - k..i] == *repeated {
+                parts.truncate(parts.len() - k);
+                parts.push(format!("{}+", print(operand, Level::Star, syntax)));
+                first_free = i + 1;
+                continue;
+            }
+        }
+        parts.push(print(item, Level::Concat, syntax));
+    }
+    parts
 }
 
 /// A character as it is written in a regex: the operators and the backslash
 /// need a backslash
-fn escaped(c: u8) -> String {
+fn escaped(c: u8, syntax: Syntax) -> String {
     match c {
         b'|' | b'*' | b'(' | b')' | b'\\' => format!("\\{}", c as char),
+        b'.' | b'[' | b']' | b'+' | b'?' | b'{' | b'}' if syntax == Syntax::Extended => {
+            format!("\\{}", c as char)
+        }
         _ => (c as char).to_string(),
     }
 }
@@ -340,7 +437,7 @@ mod tests {
 
     /// to_regex, and a check that the result describes the same language
     fn round_trip(language: &Automaton) -> String {
-        let text = to_regex(language).unwrap();
+        let text = to_regex(language, Syntax::Classic).unwrap();
         let back = Regex::new(&text).unwrap_or_else(|e| panic!("{}: {}", text, e));
         assert_eq!(
             shortest_difference(language, &Automaton::new(&back)),
@@ -392,9 +489,12 @@ mod tests {
     #[test]
     fn languages_without_a_regex() {
         let nothing = automaton("a").product(&automaton("b"), Combine::And);
-        assert_eq!(to_regex(&nothing), Err(ToRegexError::EmptyLanguage));
         assert_eq!(
-            to_regex(&automaton("a*").complement()),
+            to_regex(&nothing, Syntax::Classic),
+            Err(ToRegexError::EmptyLanguage)
+        );
+        assert_eq!(
+            to_regex(&automaton("a*").complement(), Syntax::Classic),
             Err(ToRegexError::OtherCharacters)
         );
         // a complement that stays within the regexes' characters works
@@ -421,17 +521,104 @@ mod tests {
         // "the 8th character from the end is a": no short regex exists, and
         // state elimination would need far more than MAX_LENGTH characters
         let regex = format!("(a|b)*a{}", "(a|b)".repeat(7));
-        assert_eq!(to_regex(&automaton(&regex)), Err(ToRegexError::TooLong));
+        assert_eq!(
+            to_regex(&automaton(&regex), Syntax::Classic),
+            Err(ToRegexError::TooLong)
+        );
         // the 3rd from the end is still fine
         round_trip(&automaton("(a|b)*a(a|b)(a|b)"));
     }
 
     #[test]
     fn nesting_counts_parentheses_but_not_escaped_ones() {
-        assert_eq!(nesting("a"), 0);
-        assert_eq!(nesting("(a(b))*c"), 2);
-        assert_eq!(nesting("\\(\\(a"), 0);
-        assert_eq!(nesting("\\\\(a)"), 1);
+        assert_eq!(nesting("a", Syntax::Classic), 0);
+        assert_eq!(nesting("(a(b))*c", Syntax::Classic), 2);
+        assert_eq!(nesting("\\(\\(a", Syntax::Classic), 0);
+        assert_eq!(nesting("\\\\(a)", Syntax::Classic), 1);
+    }
+
+    fn extended(regex: &str) -> Automaton {
+        Automaton::new(&Regex::with_syntax(regex, Syntax::Extended).unwrap())
+    }
+
+    /// to_regex in the extended syntax, and a check that the result reads
+    /// back as the same language
+    fn extended_round_trip(language: &Automaton) -> String {
+        let text = to_regex(language, Syntax::Extended).unwrap();
+        let back = Regex::with_syntax(&text, Syntax::Extended)
+            .unwrap_or_else(|e| panic!("{}: {}", text, e));
+        assert_eq!(
+            shortest_difference(language, &Automaton::new(&back)),
+            None,
+            "{}",
+            text
+        );
+        text
+    }
+
+    #[test]
+    fn extended_output() {
+        assert_eq!(extended_round_trip(&extended("[a-z]+")), "[a-z]+");
+        assert_eq!(extended_round_trip(&extended("a.c")), "a.c");
+        assert_eq!(extended_round_trip(&extended("(a|b|c)*")), "[a-c]*");
+        assert_eq!(extended_round_trip(&extended("a|")), "a?");
+        assert_eq!(extended_round_trip(&extended("ab|cd|")), "(ab|cd)?");
+        assert_eq!(extended_round_trip(&extended("ab(ab)*")), "(ab)+");
+        assert_eq!(extended_round_trip(&extended("x{3,}")), "xxx+");
+        // characters that are operators in the extended syntax are escaped
+        assert_eq!(extended_round_trip(&extended("\\.\\+x")), "\\.\\+x");
+        assert_eq!(extended_round_trip(&extended("(\\.|\\+)x")), "[+.]x");
+    }
+
+    #[test]
+    fn extended_output_writes_complements() {
+        assert_eq!(
+            extended_round_trip(&automaton("a*").complement()),
+            "a*[^a].*"
+        );
+        extended_round_trip(&automaton("(a|b)*abb").complement());
+        let no_digit = extended("[ -~]*").product(&extended(".*[0-9].*"), Combine::Minus);
+        assert_eq!(extended_round_trip(&no_digit), "[ -/:-~]*");
+    }
+
+    #[test]
+    fn classic_output_spells_out_sets() {
+        // the same merged set, printed as a union
+        assert_eq!(round_trip(&automaton("a|b|c|dd")), "a|b|c|dd");
+        assert_eq!(round_trip(&automaton("x(a|b|c)")), "x(a|b|c)");
+    }
+
+    #[test]
+    fn extended_nesting_ignores_classes() {
+        assert_eq!(nesting("[(]", Syntax::Extended), 0);
+        assert_eq!(nesting("[(]", Syntax::Classic), 1);
+        assert_eq!(nesting("([\\]()])", Syntax::Extended), 1);
+    }
+
+    #[test]
+    fn extended_round_trips_on_random_regexes() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(30);
+        let pieces = [
+            "a",
+            "b",
+            ".",
+            "[ab]",
+            "[^a]",
+            "a+",
+            "b?",
+            "(ab){1,2}",
+            "[a-c]*",
+            "(a|\\.)",
+        ];
+        for _ in 0..300 {
+            let regex: String = (0..rng.gen_range(1..5))
+                .map(|_| pieces[rng.gen_range(0..pieces.len())])
+                .collect();
+            extended_round_trip(&extended(&regex));
+            // and complemented, which needs [^...]
+            extended_round_trip(&extended(&regex).complement());
+        }
     }
 
     #[test]

@@ -789,3 +789,73 @@ fn filter_is_a_mode_of_its_own() {
         .code(2)
         .stderr(predicate::str::contains("cannot be used with"));
 }
+
+#[test]
+fn extended_syntax_matches_with_e() {
+    cli()
+        .args(["-E", "[a-z]+[0-9]?"])
+        .write_stdin("abc\nabc1\nabc12\n1\nx.y\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nACCEPT\nREJECT\nREJECT\nREJECT\n");
+}
+
+#[test]
+fn without_e_the_shorthands_are_characters() {
+    cli()
+        .args(["a.b+"])
+        .write_stdin("a.b+\naxb\n")
+        .assert()
+        .success()
+        .stdout("ACCEPT\nREJECT\n");
+}
+
+#[test]
+fn extended_syntax_applies_to_every_regex() {
+    cli()
+        .args(["-E", "a{2,3}", "--equiv", "aaa?"])
+        .assert()
+        .success()
+        .stdout("EQUIVALENT\n");
+    cli()
+        .args([
+            "-E",
+            ".*",
+            "--minus",
+            ".*[0-9].*",
+            "--and",
+            "[a-c]*",
+            "-n",
+            "3",
+        ])
+        .assert()
+        .success()
+        .stdout("\"\"\n\"a\"\n\"b\"\n");
+    assert_regex_error_with_args(&["-E", "a", "--and", "[a"], "--and: Parsing error");
+}
+
+#[test]
+fn extended_to_regex_writes_complements() {
+    cli()
+        .args(["-E", "a*", "--not", "-r"])
+        .assert()
+        .success()
+        .stdout("a*[^a].*\n");
+    // the classic syntax cannot, and says that -E can
+    assert_regex_error_with_args(&["a*", "--not", "-r"], "With -E it can");
+}
+
+#[test]
+fn extended_tokens_and_errors() {
+    cli()
+        .args(["-E", "-t", "[^a-c]x{2,}"])
+        .assert()
+        .success()
+        .stdout("Token(Class, [^a-c])\nToken(Char, x)\nToken(Repeat, {2,})\n");
+    assert_regex_error_with_args(
+        &["-E", "a|[bc"],
+        "Parsing error at position 3: '[' is never closed\n  a|[bc\n    ^",
+    );
+    assert_regex_error_with_args(&["-E", "+a"], "'+' has nothing to repeat");
+    assert_regex_error_with_args(&["-E", "(a{1000}){1000}"], "over 10000 positions");
+}

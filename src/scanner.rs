@@ -1,4 +1,17 @@
+use crate::charset::{CharSet, ALL};
 use crate::tokens::{Token, TokenType};
+
+/// Which regex syntax to read
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Syntax {
+    /// Union, concatenation, star and grouping only
+    Classic,
+    /// Also `.`, `[...]`, `+`, `?` and `{n,m}` (-E)
+    Extended,
+}
+
+/// The largest count allowed in `{n,m}`
+pub const MAX_COUNT: u32 = 1000;
 
 #[derive(Debug)]
 pub struct Scanner {
@@ -12,34 +25,186 @@ pub struct Scanner {
     /// escape such as `\*` it is the position of the backslash, and for EOF
     /// it is one past the last character
     token_position: usize,
+    syntax: Syntax,
+    /// Why the last token is `Invalid`, and where (1-based) the problem is
+    error: Option<(usize, String)>,
 }
 
 impl Scanner {
+    /// A scanner for the classic syntax
+    #[cfg(test)]
     pub fn new(regex: String) -> Self {
+        Scanner::with_syntax(regex, Syntax::Classic)
+    }
+
+    pub fn with_syntax(regex: String, syntax: Syntax) -> Self {
         Scanner {
             regex: regex.chars().rev().collect(),
             text: regex,
             position: 1,
             token_position: 1,
+            syntax,
+            error: None,
         }
     }
 
     pub fn get_next_token(&mut self) -> Token {
         self.token_position = self.position;
-        match self.next_char() {
-            Some(c) => match c {
-                '\\' => match self.next_char() {
-                    Some(escaped) => Token::new(TokenType::Char, escaped as u8),
-                    None => Token::new(TokenType::Invalid, c as u8),
-                },
-                '|' => Token::new(TokenType::Union, c as u8),
-                '*' => Token::new(TokenType::Star, c as u8),
-                '(' => Token::new(TokenType::LeftParen, c as u8),
-                ')' => Token::new(TokenType::RightParen, c as u8),
-                _ => Token::new(TokenType::Char, c as u8),
+        let c = match self.next_char() {
+            Some(c) => c,
+            None => return Token::new(TokenType::EOF, 0xff),
+        };
+        let type_ = match c {
+            '\\' => match self.next_char() {
+                Some(escaped) => return Token::new(TokenType::Char, escaped as u8),
+                None => self.invalid(
+                    self.token_position,
+                    "'\\' at the end of the regex has nothing to escape",
+                ),
             },
-            None => Token::new(TokenType::EOF, 0xff),
+            '|' => TokenType::Union,
+            '*' => TokenType::Star,
+            '(' => TokenType::LeftParen,
+            ')' => TokenType::RightParen,
+            _ if self.syntax == Syntax::Classic => TokenType::Char,
+            '.' => TokenType::Dot,
+            '+' => TokenType::Plus,
+            '?' => TokenType::Question,
+            '[' => self.class(),
+            '{' => self.repeat(),
+            ']' => self.invalid(
+                self.token_position,
+                "']' has no matching '[' (write \\] for the character)",
+            ),
+            '}' => self.invalid(
+                self.token_position,
+                "'}' has no matching '{' (write \\} for the character)",
+            ),
+            _ => TokenType::Char,
+        };
+        Token::new(type_, c as u8)
+    }
+
+    /// Records why the current token is invalid
+    fn invalid(&mut self, position: usize, cause: &str) -> TokenType {
+        self.error = Some((position, cause.to_string()));
+        TokenType::Invalid
+    }
+
+    /// The rest of a class after its `[`: `[abc]`, `[a-z]`, `[^ab]`. A `]`
+    /// right after `[` or `[^` is a character, and so is a `-` at the start
+    /// or the end; `\` escapes any character
+    fn class(&mut self) -> TokenType {
+        let start = self.token_position;
+        let negated = self.peek() == Some('^');
+        if negated {
+            self.next_char();
         }
+        let mut set: CharSet = 0;
+        let mut first = true;
+        loop {
+            let position = self.position;
+            let c = match self.next_char() {
+                None => return self.invalid(start, "'[' is never closed"),
+                Some(']') if !first => break,
+                Some('\\') => match self.next_char() {
+                    Some(escaped) => escaped,
+                    None => return self.invalid(start, "'[' is never closed"),
+                },
+                Some(c) => c,
+            };
+            first = false;
+            // A range, unless the '-' is the last character of the class
+            let mut last = c;
+            if self.peek() == Some('-') && self.peek_second().is_some_and(|n| n != ']') {
+                self.next_char();
+                last = match self.next_char() {
+                    Some('\\') => match self.next_char() {
+                        Some(escaped) => escaped,
+                        None => return self.invalid(start, "'[' is never closed"),
+                    },
+                    Some(end) => end,
+                    None => return self.invalid(start, "'[' is never closed"),
+                };
+                if last < c {
+                    return self.invalid(
+                        position,
+                        "a range in a class must go from the smaller character to the larger",
+                    );
+                }
+            }
+            for character in c as u8..=last as u8 {
+                set |= 1 << character;
+            }
+        }
+        TokenType::Class(if negated { !set & ALL } else { set })
+    }
+
+    /// The rest of a count after its `{`: `{n}`, `{n,}`, `{n,m}` or `{,m}`
+    fn repeat(&mut self) -> TokenType {
+        let start = self.token_position;
+        let mut text = String::new();
+        loop {
+            match self.next_char() {
+                Some('}') => break,
+                Some(c) if c.is_ascii_digit() || c == ',' => text.push(c),
+                _ => {
+                    return self.invalid(
+                        start,
+                        "'{' must start a count: {n}, {n,}, {n,m} or {,m} (write \\{ for the character)",
+                    )
+                }
+            }
+        }
+        let number = |part: &str| -> Result<Option<u32>, ()> {
+            if part.is_empty() {
+                return Ok(None);
+            }
+            match part.parse::<u32>() {
+                Ok(n) if n <= MAX_COUNT => Ok(Some(n)),
+                _ => Err(()),
+            }
+        };
+        let parts: Vec<&str> = text.split(',').collect();
+        let counts = match parts.as_slice() {
+            [n] => number(n).map(|n| n.map(|n| (n, Some(n)))),
+            [min, max] => number(min).and_then(|min| {
+                number(max).map(|max| match (min, max) {
+                    (None, None) => None,
+                    (min, max) => Some((min.unwrap_or(0), max)),
+                })
+            }),
+            _ => Ok(None),
+        };
+        match counts {
+            Err(()) => self.invalid(start, &format!("a count can be at most {}", MAX_COUNT)),
+            Ok(None) => self.invalid(
+                start,
+                "'{' must start a count: {n}, {n,}, {n,m} or {,m} (write \\{ for the character)",
+            ),
+            Ok(Some((min, Some(max)))) if max < min => {
+                self.invalid(start, "in {n,m} n must not be larger than m")
+            }
+            Ok(Some((min, max))) => TokenType::Repeat { min, max },
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.regex.chars().next_back()
+    }
+
+    fn peek_second(&self) -> Option<char> {
+        self.regex.chars().rev().nth(1)
+    }
+
+    /// Why the last token is `Invalid`, and where the problem is (1-based)
+    pub fn error(&self) -> Option<&(usize, String)> {
+        self.error.as_ref()
+    }
+
+    /// The text of the last token, e.g. `{2,5}`
+    pub fn token_text(&self) -> &str {
+        &self.text[self.token_position - 1..self.position - 1]
     }
 
     fn next_char(&mut self) -> Option<char> {
@@ -180,5 +345,97 @@ mod tests {
             Token::new(TokenType::Invalid, '\\' as u8)
         );
         assert_eq!(scanner.get_next_token(), Token::new(TokenType::EOF, 0xff));
+    }
+
+    use super::Syntax;
+    use crate::charset::{CharSet, ALL};
+
+    /// The token types of `regex` in the extended syntax, up to EOF
+    fn extended(regex: &str) -> Vec<TokenType> {
+        let mut scanner = Scanner::with_syntax(regex.to_string(), Syntax::Extended);
+        let mut types = Vec::new();
+        loop {
+            let token = scanner.get_next_token();
+            if token.type_ == TokenType::EOF {
+                return types;
+            }
+            types.push(token.type_);
+        }
+    }
+
+    fn set(chars: &[u8]) -> CharSet {
+        chars.iter().fold(0, |set, &c| set | 1 << c)
+    }
+
+    #[test]
+    fn extended_operators() {
+        use TokenType::*;
+        assert_eq!(extended("a.+?*"), [Char, Dot, Plus, Question, Star]);
+        // escaped, they are characters
+        assert_eq!(extended("\\.\\+\\?\\[\\]\\{\\}"), [Char; 7]);
+        // the classic syntax has none of them
+        let mut scanner = Scanner::new(".+?[]{}".to_string());
+        for _ in 0..7 {
+            assert_eq!(scanner.get_next_token().type_, TokenType::Char);
+        }
+    }
+
+    #[test]
+    fn classes() {
+        let class = |regex: &str| match extended(regex).as_slice() {
+            [TokenType::Class(set)] => *set,
+            other => panic!("{}: {:?}", regex, other),
+        };
+        assert_eq!(class("[abc]"), set(b"abc"));
+        assert_eq!(class("[a-c]"), set(b"abc"));
+        assert_eq!(class("[a-cx]"), set(b"abcx"));
+        assert_eq!(class("[^a]"), ALL & !set(b"a"));
+        // ']' first and '-' at either end are characters
+        assert_eq!(class("[]a]"), set(b"]a"));
+        assert_eq!(class("[^]]"), ALL & !set(b"]"));
+        assert_eq!(class("[-a]"), set(b"-a"));
+        assert_eq!(class("[a-]"), set(b"a-"));
+        // escapes
+        assert_eq!(class("[\\]\\\\]"), set(b"]\\"));
+        assert_eq!(class("[a\\-c]"), set(b"a-c"));
+        // other operators are characters inside a class
+        assert_eq!(class("[.*(|]"), set(b".*(|"));
+    }
+
+    #[test]
+    fn counts() {
+        let count = |regex: &str| match extended(regex).as_slice() {
+            [TokenType::Char, TokenType::Repeat { min, max }] => (*min, *max),
+            other => panic!("{}: {:?}", regex, other),
+        };
+        assert_eq!(count("a{3}"), (3, Some(3)));
+        assert_eq!(count("a{2,}"), (2, None));
+        assert_eq!(count("a{2,5}"), (2, Some(5)));
+        assert_eq!(count("a{,5}"), (0, Some(5)));
+        assert_eq!(count("a{0}"), (0, Some(0)));
+        assert_eq!(count("a{1000}"), (1000, Some(1000)));
+    }
+
+    #[test]
+    fn extended_errors() {
+        let error = |regex: &str| {
+            let mut scanner = Scanner::with_syntax(regex.to_string(), Syntax::Extended);
+            while scanner.get_next_token().type_ != TokenType::Invalid {}
+            scanner.error().unwrap().clone()
+        };
+        assert_eq!(error("a[bc").1, "'[' is never closed");
+        assert_eq!(error("a[bc").0, 2);
+        assert_eq!(error("[a\\").1, "'[' is never closed");
+        assert!(error("[z-a]").1.starts_with("a range"));
+        assert!(error("a{x}").1.starts_with("'{' must start a count"));
+        assert!(error("a{}").1.starts_with("'{' must start a count"));
+        assert!(error("a{,}").1.starts_with("'{' must start a count"));
+        assert!(error("a{1,2,3}").1.starts_with("'{' must start a count"));
+        assert!(error("a{2").1.starts_with("'{' must start a count"));
+        assert_eq!(error("a{1001}").1, "a count can be at most 1000");
+        assert_eq!(error("a{99999999999}").1, "a count can be at most 1000");
+        assert!(error("a{3,2}").1.contains("must not be larger"));
+        assert!(error("a]").1.starts_with("']' has no matching '['"));
+        assert!(error("a}").1.starts_with("'}' has no matching '{'"));
     }
 }

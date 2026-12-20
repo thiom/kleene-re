@@ -2,7 +2,7 @@
 
 use crate::automaton::Automaton;
 use crate::parser::Parser;
-use crate::scanner::Scanner;
+use crate::scanner::{Scanner, Syntax};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// What an edge is labelled with. The order is the order in labels
@@ -25,8 +25,8 @@ pub struct Graph {
 
 /// The ε-NFA from Thompson's construction (section 7 of architecture.md),
 /// with states renumbered 0.. in breadth-first order from the start
-pub fn nfa_graph(regex: &str) -> Result<Graph, String> {
-    let fragment = Parser::new(Scanner::new(regex.to_string())).fragment()?;
+pub fn nfa_graph(regex: &str, syntax: Syntax) -> Result<Graph, String> {
+    let fragment = Parser::new(Scanner::with_syntax(regex.to_string(), syntax)).fragment()?;
     let edges = fragment.edges();
 
     // Renumber breadth-first from the start, following edges in order
@@ -234,7 +234,7 @@ mod tests {
     fn nfa_of_a_concatenation() {
         // a: 0 -a-> 1, then ε to b's start 2, 2 -b-> 3
         assert_eq!(
-            nfa_graph("ab").unwrap(),
+            nfa_graph("ab", Syntax::Classic).unwrap(),
             Graph {
                 states: 4,
                 accepting: vec![false, false, false, true],
@@ -247,7 +247,7 @@ mod tests {
     fn nfa_of_a_star() {
         // new accepting start 0 -ε-> a's start 1, 1 -a-> 2, 2 -ε-> 1
         assert_eq!(
-            nfa_graph("a*").unwrap(),
+            nfa_graph("a*", Syntax::Classic).unwrap(),
             Graph {
                 states: 3,
                 accepting: vec![true, false, true],
@@ -258,7 +258,9 @@ mod tests {
 
     #[test]
     fn nfa_of_a_syntax_error() {
-        assert!(nfa_graph("(a").unwrap_err().contains("never closed"));
+        assert!(nfa_graph("(a", Syntax::Classic)
+            .unwrap_err()
+            .contains("never closed"));
     }
 
     #[test]

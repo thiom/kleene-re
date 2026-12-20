@@ -1,4 +1,5 @@
-use crate::ast::{Counter, Node};
+use crate::ast::{Counter, Node, MAX_SIZE};
+use crate::charset::ALL;
 use crate::nfa::NFA;
 use crate::nfa_fragment::NFAFragment;
 use crate::scanner::Scanner;
@@ -27,6 +28,13 @@ pub struct Parser {
 /// <subseq>  ->  <star>+
 /// <star>    ->  <factor> '*'*
 /// <factor>  ->  '(' <subexpr> ')' | ASCII_CHAR
+///
+/// The extended syntax (-E) adds two kinds of factor and three postfix
+/// operators, which are written out with the basic operators as they are
+/// parsed (`Node::repeat`):
+///
+/// <star>    ->  <factor> ( '*' | '+' | '?' | '{' n,m '}' )*
+/// <factor>  ->  ... | '.' | '[' CLASS ']'
 ///
 /// Repetition (`*`, `+` above) is parsed with loops, so only parentheses make
 /// the parser recurse. Their nesting is limited to `MAX_DEPTH` levels to keep
@@ -79,17 +87,23 @@ impl Parser {
     /// end of the regex while a `(` is still open.
     fn syntax_error(&self) -> String {
         let (position, cause) = match self.current_token.type_ {
-            TokenType::Star => (self.current_position, "'*' has nothing to repeat"),
-            TokenType::RightParen => (self.current_position, "')' has no matching '('"),
-            TokenType::Invalid => (
+            TokenType::Star | TokenType::Plus | TokenType::Question | TokenType::Repeat { .. } => (
                 self.current_position,
-                "'\\' at the end of the regex has nothing to escape",
+                format!("'{}' has nothing to repeat", self.scanner.token_text()),
             ),
-            TokenType::EOF => match self.open_parens.last() {
-                Some(&open) => (open, "'(' is never closed"),
-                None => (self.current_position, "unexpected end of the regex"),
+            TokenType::RightParen => (self.current_position, "')' has no matching '('".to_string()),
+            TokenType::Invalid => match self.scanner.error() {
+                Some((position, cause)) => (*position, cause.clone()),
+                None => (self.current_position, "invalid character".to_string()),
             },
-            _ => (self.current_position, "unexpected character"),
+            TokenType::EOF => match self.open_parens.last() {
+                Some(&open) => (open, "'(' is never closed".to_string()),
+                None => (
+                    self.current_position,
+                    "unexpected end of the regex".to_string(),
+                ),
+            },
+            _ => (self.current_position, "unexpected character".to_string()),
         };
         format!(
             "Parsing error at position {}: {}\n{}",
@@ -117,6 +131,14 @@ impl Parser {
                 self.open_parens.pop();
                 Ok(node)
             }
+            TokenType::Dot => {
+                self.advance();
+                Ok(Node::Class(ALL))
+            }
+            TokenType::Class(set) => {
+                self.advance();
+                Ok(Node::Class(set))
+            }
             _ => {
                 let node = Node::character(self.current_token.value);
                 self.eat(TokenType::Char)?;
@@ -127,26 +149,51 @@ impl Parser {
 
     /// Corresponds to the production:
     /// <star> -> <factor> '*'*
+    /// (with -E: <star> -> <factor> ( '*' | '+' | '?' | '{' n,m '}' )*)
     ///
     /// Any number of stars may follow a factor. (x*)* = x*, so repeated
-    /// stars are collapsed into one Star node.
+    /// stars are collapsed into one Star node. The extended operators are
+    /// applied one after another, from left to right
     fn star(&mut self) -> Result<Node, String> {
-        let node = self.factor()?;
-        if self.current_token.type_ != TokenType::Star {
-            return Ok(node);
+        let mut node = self.factor()?;
+        let mut last_was_star = false;
+        loop {
+            let (min, max) = match self.current_token.type_ {
+                TokenType::Star => {
+                    if !last_was_star {
+                        node = Node::star(node);
+                    }
+                    last_was_star = true;
+                    self.advance();
+                    continue;
+                }
+                TokenType::Plus => (1, None),
+                TokenType::Question => (0, Some(1)),
+                TokenType::Repeat { min, max } => (min, max),
+                _ => return Ok(node),
+            };
+            last_was_star = false;
+            node = node.repeat(min, max).map_err(|size| {
+                format!(
+                    "Parsing error at position {}: written out, the regex would have over {} \
+                     positions (here {}): use smaller counts\n{}",
+                    self.current_position,
+                    MAX_SIZE,
+                    size,
+                    pointer(self.scanner.text(), self.current_position)
+                )
+            })?;
+            self.advance();
         }
-        while self.current_token.type_ == TokenType::Star {
-            self.eat(TokenType::Star)?;
-        }
-        Ok(Node::star(node))
     }
 
     /// Corresponds to the production:
     /// <seq> -> <subseq> | ''
     fn seq(&mut self) -> Result<Node, String> {
         match self.current_token.type_ {
-            TokenType::LeftParen => self.subseq(),
-            TokenType::Char => self.subseq(),
+            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(_) => {
+                self.subseq()
+            }
             _ => Ok(Node::empty()),
         }
     }
@@ -157,7 +204,7 @@ impl Parser {
         let mut items = vec![self.star()?];
         while matches!(
             self.current_token.type_,
-            TokenType::LeftParen | TokenType::Char
+            TokenType::LeftParen | TokenType::Char | TokenType::Dot | TokenType::Class(_)
         ) {
             items.push(self.star()?);
         }

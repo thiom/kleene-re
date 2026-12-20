@@ -46,6 +46,7 @@ it: `./target/release/kleene-re -- '-1'`, or with Cargo
 | `-c`, `--count N\|all` | Count the strings of length N in the language, or all of them, and exit (section 11) |
 | `-r`, `--to-regex` | Print a regex for the language and exit (section 12) |
 | `-x`, `--filter` | Print the lines of stdin that are in the language, instead of `ACCEPT`/`REJECT` (section 3) |
+| `-E`, `--extended` | Read every regex in the extended syntax: `.`, `[a-z]`, `[^ab]`, `+`, `?`, `{n,m}` (section 2) |
 | `-h`, `--help` | Show usage |
 | `-V`, `--version` | Show the version |
 
@@ -86,6 +87,9 @@ this gives the other common operators:
 | `x+` (one or more) | `xx*` | `aa*` |
 | `[abc]` (character class) | `(a\|b\|c)` | `(a\|b\|c)*` |
 
+With `-E` the program also accepts these shorthands directly (next
+section).
+
 An empty regex (`''`) accepts only the empty string.
 
 ### Special characters and escaping
@@ -102,11 +106,59 @@ not `xy`, `x( |)y` accepts both `xy` and `x y`, `' a'` accepts ` a`, and
 `'b *'` accepts `b`, `b ` and `b   `. Quote the regex so the shell keeps the
 spaces.
 
+### Extended syntax (`-E`)
+
+The classic syntax above is all that formal language theory needs, but
+some languages take a lot of typing in it: "any character" is a union of
+128 characters. With `-E` (`--extended`) every regex on the command line,
+including those given to `--equiv`, `--and` and `--minus`, may also use
+these shorthands:
+
+| Shorthand | Matches | In the classic syntax |
+| --- | --- | --- |
+| `.` | any ASCII character | a union of all 128 |
+| `[abc]`, `[a-z]`, `[a-z0-9_]` | one of the listed characters; `a-z` is a range | `(a\|b\|c)` |
+| `[^ab]` | any ASCII character except those listed | a union of the other 126 |
+| `x+` | one or more `x` | `xx*` |
+| `x?` | `x` or nothing | `(x\|)` |
+| `x{3}` | exactly 3 `x` | `xxx` |
+| `x{2,4}` | 2 to 4 `x` | `xx(x\|)(x\|)` |
+| `x{2,}` | 2 or more `x` | `xxx*` |
+| `x{,2}` | at most 2 `x` | `(x\|)(x\|)` |
+
+```
+$ kleene-re -E '[a-z]+(\.[a-z]+)*@[a-z]+\.(com|org)' -n 2
+"a@a.com"
+"a@a.org"
+```
+
+* **They are only shorthands.** The program writes them out with the basic
+  operators while it reads the regex, so the language is exactly the one
+  the classic form describes: `-E 'a{2,4}' --equiv 'aa(a|)(a|)'` prints
+  `EQUIVALENT`.
+* **`.` and `[^…]` mean every ASCII character,** control characters
+  included: the same alphabet `--not` uses, so `-E '.*'` is the
+  complement of the empty language.
+* **Postfix operators bind like `*`** and can follow each other:
+  `ab+` is `a(b+)`, and `a{2}{3}` is six `a`s.
+* **Escaping.** With `-E`, `.`, `[`, `]`, `+`, `?`, `{` and `}` are special
+  too; write `\.`, `\[`, `\+` and so on for the characters themselves.
+  Inside a class only `]`, `\`, `^` and `-` are special: `]` is a character
+  when it comes first (`[]a]`), `^` when it does not come first, and `-` at
+  the start or end (`[a-]`); `\` escapes any of them.
+* **Without `-E` nothing changes:** `a.b+` matches the four characters
+  `a.b+`, as before.
+* `-t` shows the tokens of an extended regex, with a class as one token:
+  `Token(Class, [^a-c])`, `Token(Repeat, {2,5})`.
+
 ### Limits
 
 * Only ASCII characters are allowed, in the regex and in the test strings.
 * Parentheses can be nested at most 200 levels deep. The length of the regex
   is not limited.
+* With `-E`, a count in `{n,m}` is at most 1000, and the regex written out
+  may have at most 10,000 characters and classes: `(a{1000}){10}` is
+  allowed, `(a{1000}){11}` is not.
 
 ## 3. Testing strings
 
@@ -471,12 +523,25 @@ write: `colo(u|)r` comes back as `colo(r|ur)`, and for some languages the
 regex gets very long; `(a|b)*abb` comes back as
 `b*a(a|ba)*bb((a|bb*a)(a|ba)*bb)*`.
 
+With `-E` the regex is written in the extended syntax, with classes, `?`
+and `+`, which is shorter and can say more:
+
+```
+$ kleene-re -E '[a-z]*' --minus '.*q.*' -r
+[a-pr-z]*
+
+$ kleene-re -E 'a*' --not -r
+a*[^a].*
+```
+
 There are three cases where no regex is printed:
 
 * **The language is empty.** The syntax has no regex for "no strings".
-* **The language uses characters that none of the regexes mention**, as
-  most complements (`--not`) do: writing "any other character" out would
-  take a union of up to 128 characters, control characters included.
+* **Without `-E`: the language uses characters that none of the regexes
+  mention**, as most complements (`--not`) do: writing "any other
+  character" out would take a union of up to 128 characters, control
+  characters included. With `-E` this is no problem: `[^…]` and `.` write
+  them.
 * **The regex would be longer than a million characters.** Some languages
   have no short regex at all. For "the n-th character from the end is `a`"
   the regex grows about 30-fold with each step of n: n = 5 already gives
@@ -491,7 +556,14 @@ There are three cases where no regex is printed:
 | --- | --- |
 | `Parsing error at position N: '(' is never closed` | A `(` without a matching `)`; N is the position of that `(` |
 | `Parsing error at position N: ')' has no matching '('` | A `)` without a `(` before it |
-| `Parsing error at position N: '*' has nothing to repeat` | A `*` at the start of the regex, of a group or of a union side: `*a`, `(*)`, `a\|*` |
+| `Parsing error at position N: '*' has nothing to repeat` | A `*` at the start of the regex, of a group or of a union side: `*a`, `(*)`, `a\|*`; with `-E` also `+`, `?` and `{n,m}` |
+| `Parsing error at position N: '[' is never closed` | With `-E`: a class without its `]` |
+| `Parsing error at position N: ']' has no matching '['` (or `'}' … '{'`) | With `-E`: a `]` or `}` on its own; write `\]` or `\}` for the character |
+| `Parsing error at position N: '{' must start a count: …` | With `-E`: a `{` that is not followed by `n}`, `n,}`, `n,m}` or `,m}` |
+| `Parsing error at position N: a count can be at most 1000` | With `-E`: a larger number in `{n,m}` |
+| `Parsing error at position N: in {n,m} n must not be larger than m` | With `-E`: e.g. `a{5,2}` |
+| `Parsing error at position N: a range in a class must go from the smaller character to the larger` | With `-E`: e.g. `[z-a]` |
+| `Parsing error at position N: written out, the regex would have over 10000 positions …` | With `-E`: counts that multiply to too large a regex, e.g. `(a{1000}){11}` |
 | `Parsing error at position N: '\' at the end of the regex has nothing to escape` | A single `\` at the very end |
 | `Regular expression is nested too deeply (maximum 200 levels of parentheses).` | More than 200 nested parentheses |
 | `Regular expression must contain valid ASCII characters only.` | The regex has a non-ASCII character such as `ä` |
@@ -500,7 +572,7 @@ There are three cases where no regex is printed:
 | `REGEX2: …`, `--and: …`, `--minus: …` | Any of the regex errors above, in the regex given to that option |
 | `--graph nfa is not available with --and, --minus or --not: …` | A combined language has no NFA; use `--graph dfa` |
 | `The language is empty, and the regex syntax has no expression …` | `--to-regex` on an empty language |
-| `The language contains characters that none of the regexes mention …` | `--to-regex` on a language that needs "any other character", e.g. from `--not` |
+| `The language contains characters that none of the regexes mention …` | `--to-regex` without `-E` on a language that needs "any other character", e.g. from `--not`; add `-E` |
 | `The regex would be longer than 1000000 characters: …` | `--to-regex` on a language whose regex would be too long (section 12) |
 | `--count needs a length or 'all', not '…'` | `--count` was given something other than a whole number ≥ 0 or `all` |
 | `--examples needs a number of strings, not '…'` | `--examples` was given something other than a whole number ≥ 0 |

@@ -1,39 +1,54 @@
+use crate::charset::{self, CharSet, ALL};
 use crate::dfa::DFA;
 use crate::parser::Parser;
-use crate::scanner::Scanner;
+use crate::scanner::{Scanner, Syntax};
 use crate::tokens::TokenType;
 use std::collections::BTreeSet;
 
 pub struct Regex {
     dfa: DFA,
-    /// The characters that appear in the regex. Any other character leads
-    /// straight to the dead state, so these are the only ones that matter
-    /// when exploring the automaton
+    /// The characters that need a column of their own when exploring the
+    /// automaton. All the other characters behave the same in the regex
+    /// (in the classic syntax: they lead straight to the dead state), so one
+    /// of them stands for all
     alphabet: BTreeSet<u8>,
 }
 
 impl Regex {
+    /// A regex in the classic syntax
+    #[cfg(test)]
     pub fn new(regex: &str) -> Result<Regex, String> {
+        Regex::with_syntax(regex, Syntax::Classic)
+    }
+
+    pub fn with_syntax(regex: &str, syntax: Syntax) -> Result<Regex, String> {
         if !regex.is_ascii() {
             return Err("Regex was not ascii".to_string());
         }
-        let scanner = Scanner::new(regex.to_string());
+        let scanner = Scanner::with_syntax(regex.to_string(), syntax);
         let mut parser = Parser::new(scanner);
         let nfa = parser.expr()?;
-        // The regex parsed, so every Char token is a character of the regex
-        let alphabet = Parser::new(Scanner::new(regex.to_string()))
+        // The regex parsed, so every Char token is a character of the
+        // regex, and every class or dot stands for its characters
+        // (a set, so each distinct one splits the groups only once)
+        let sets: BTreeSet<CharSet> = Parser::new(Scanner::with_syntax(regex.to_string(), syntax))
             .tokens()
             .into_iter()
-            .filter(|token| token.type_ == TokenType::Char)
-            .map(|token| token.value)
+            .filter_map(|token| match token.type_ {
+                TokenType::Char => Some(1 << token.value),
+                TokenType::Class(set) => Some(set),
+                TokenType::Dot => Some(ALL),
+                _ => None,
+            })
             .collect();
+        let alphabet = charset::chars(ALL & !shared_column(&sets)).collect();
         Ok(Regex {
             dfa: nfa.to_dfa(),
             alphabet,
         })
     }
 
-    /// The characters that appear in the regex
+    /// The characters that need a column of their own (see `alphabet`)
     pub fn alphabet(&self) -> &BTreeSet<u8> {
         &self.alphabet
     }
@@ -49,6 +64,38 @@ impl Regex {
         }
         let mut recognizer = self.dfa.recognizer();
         Ok(recognizer.accepts(string.as_bytes()))
+    }
+}
+
+/// The characters that can share one column of the automaton, given the
+/// character sets of the regex (single characters, classes, dots).
+///
+/// Two characters behave the same in the regex if every set contains both
+/// or neither. Splitting ASCII by each set in turn gives these groups; the
+/// group with NUL shares the column, unless another group is larger. In the
+/// classic syntax that is every character the regex does not mention (NUL
+/// cannot be typed in an argument); for `a.*` it is everything but `a`
+fn shared_column<'a>(sets: impl IntoIterator<Item = &'a CharSet>) -> CharSet {
+    let mut groups: Vec<CharSet> = vec![ALL];
+    for &set in sets {
+        groups = groups
+            .into_iter()
+            .flat_map(|group| [group & set, group & !set])
+            .filter(|&group| group != 0)
+            .collect();
+    }
+    let with_nul = groups
+        .iter()
+        .copied()
+        .find(|&group| charset::contains(group, 0));
+    let largest = groups
+        .iter()
+        .copied()
+        .max_by_key(|group| group.count_ones());
+    match (with_nul, largest) {
+        (Some(nul), Some(large)) if large.count_ones() > nul.count_ones() => large,
+        (Some(nul), _) => nul,
+        (None, large) => large.unwrap_or(0),
     }
 }
 
@@ -358,6 +405,82 @@ mod tests {
         for s in to_reject {
             assert!(!dfa.matches(s).unwrap());
         }
+    }
+
+    /// Like `check`, in the extended syntax
+    fn check_extended(regex: &str, accept: &[&str], reject: &[&str]) {
+        let dfa = Regex::with_syntax(regex, Syntax::Extended).unwrap();
+        for s in accept {
+            assert!(dfa.matches(s).unwrap(), "{} should accept {:?}", regex, s);
+        }
+        for s in reject {
+            assert!(!dfa.matches(s).unwrap(), "{} should reject {:?}", regex, s);
+        }
+    }
+
+    #[test]
+    fn extended_classes() {
+        check_extended(".", &["a", " ", "\x01", "\x7f", "."], &["", "ab"]);
+        check_extended("[a-c]x", &["ax", "cx"], &["dx", "x", "a"]);
+        check_extended("[^ab]", &["c", "\0", "^"], &["a", "b", ""]);
+        check_extended("a\\.b", &["a.b"], &["axb"]);
+        check_extended("[.]", &["."], &["a"]);
+    }
+
+    #[test]
+    fn extended_repetition() {
+        check_extended("a+", &["a", "aaaa"], &["", "b"]);
+        check_extended("ab?c", &["ac", "abc"], &["abbc"]);
+        check_extended("(ab)+", &["ab", "abab"], &["", "aba"]);
+        check_extended("a{3}", &["aaa"], &["aa", "aaaa"]);
+        check_extended("a{2,3}", &["aa", "aaa"], &["a", "aaaa"]);
+        check_extended("a{2,}", &["aa", "aaaaaaa"], &["a"]);
+        check_extended("a{,2}", &["", "a", "aa"], &["aaa"]);
+        check_extended("a{0}b", &["b"], &["ab"]);
+        // operators apply one after another: (a{2}){3} and (a?)+
+        check_extended("a{2}{3}", &["aaaaaa"], &["aaaa", "aaaaaaaa"]);
+        check_extended("a?+", &["", "a", "aaa"], &["b"]);
+        check_extended("a+*", &["", "a", "aa"], &["b"]);
+        check_extended("(a|b)+c{1,2}", &["ac", "babcc"], &["c", "accc"]);
+    }
+
+    #[test]
+    fn extended_size_limit() {
+        assert!(Regex::with_syntax("(a{1000}){10}", Syntax::Extended).is_ok());
+        let error = Regex::with_syntax("(a{1000}){11}", Syntax::Extended)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("over 10000 positions (here 11000)"),
+            "{}",
+            error
+        );
+    }
+
+    #[test]
+    fn characters_that_behave_the_same_share_a_column() {
+        let alphabet = |regex: &str, syntax| -> Vec<u8> {
+            Regex::with_syntax(regex, syntax)
+                .unwrap()
+                .alphabet()
+                .iter()
+                .copied()
+                .collect()
+        };
+        // classic: the characters of the regex
+        assert_eq!(alphabet("b(a|c)*", Syntax::Classic), b"abc");
+        // . does not tell any character apart
+        assert_eq!(alphabet("a.*", Syntax::Extended), b"a");
+        assert_eq!(alphabet(".", Syntax::Extended), b"");
+        assert_eq!(alphabet("[^ab]x", Syntax::Extended), b"abx");
+        // the printable characters outnumber the control characters, so the
+        // control characters get the columns
+        let control: Vec<u8> = (0..b' ').chain([0x7f]).collect();
+        assert_eq!(alphabet("[ -~]*", Syntax::Extended), control);
+        assert_eq!(
+            shared_column(&[1 << b'a', ALL & !(1 << b'a')]),
+            ALL & !(1 << b'a')
+        );
     }
 
     #[test]

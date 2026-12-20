@@ -1,5 +1,6 @@
 mod ast;
 mod automaton;
+mod charset;
 mod dfa;
 mod graph;
 mod language;
@@ -15,7 +16,7 @@ mod tokens;
 use crate::automaton::{Automaton, Combine};
 use crate::parser::Parser;
 use crate::regex::Regex;
-use crate::scanner::Scanner;
+use crate::scanner::{Scanner, Syntax};
 use crate::to_regex::ToRegexError;
 use clap::{crate_version, App, Arg};
 use std::error::Error;
@@ -56,6 +57,8 @@ pub struct Config {
     to_regex: bool,
     /// Print the input lines that are in the language (--filter)
     filter: bool,
+    /// Read every regex in the extended syntax (-E)
+    extended: bool,
 }
 
 /// What --count counts
@@ -66,6 +69,14 @@ enum Count {
 }
 
 impl Config {
+    fn syntax(&self) -> Syntax {
+        if self.extended {
+            Syntax::Extended
+        } else {
+            Syntax::Classic
+        }
+    }
+
     /// Is the language more than REGEX itself?
     fn combined(&self) -> bool {
         self.not || !self.and.is_empty() || !self.minus.is_empty()
@@ -282,6 +293,16 @@ fn get_args() -> MyResult<Config> {
                 ),
         )
         .arg(
+            Arg::with_name("extended")
+                .short("E")
+                .long("extended")
+                .takes_value(false)
+                .help(
+                    "Reads every regex in the extended syntax, which adds . [a-z] [^a] + ? {n,m} \
+                     (see EXTENDED SYNTAX)",
+                ),
+        )
+        .arg(
             Arg::with_name("format")
                 .short("f")
                 .long("format")
@@ -296,6 +317,11 @@ fn get_args() -> MyResult<Config> {
              ab     concatenation      a|b    union\n    \
              a*     zero or more a     (ab)   group\n    \
              ()     empty string       \\*     literal * (also \\| \\( \\) \\\\)\n\n\
+             EXTENDED SYNTAX (-E):\n    \
+             .      any ASCII character      a+      one or more a\n    \
+             [a-z]  one of a..z              a?      a or nothing\n    \
+             [^ab]  any character but a, b   a{2,5}  2 to 5 a's (also {2} {2,} {,5})\n    \
+             \\. \\[ \\] \\+ \\? \\{ \\}  the characters themselves\n\n\
              The whole string must match. In a terminal, two empty lines in a row\n\
              or Ctrl-D end the program; piped input is read to the end.\n\n\
              LANGUAGE OPERATIONS:\n    \
@@ -353,6 +379,7 @@ fn get_args() -> MyResult<Config> {
         },
         to_regex: matches.is_present("to_regex"),
         filter: matches.is_present("filter"),
+        extended: matches.is_present("extended"),
     })
 }
 
@@ -373,7 +400,7 @@ fn run(config: Config) -> MyResult<i32> {
         return Err("Regular expression must contain valid ASCII characters only.".into());
     };
     if config.print_tokens {
-        let scanner = Scanner::new(config.regex);
+        let scanner = Scanner::with_syntax(config.regex.clone(), config.syntax());
         let mut parser = Parser::new(scanner);
         for token in parser.tokens() {
             writeln!(out, "{}", token)?;
@@ -381,10 +408,11 @@ fn run(config: Config) -> MyResult<i32> {
         return Ok(EXIT_OK);
     }
 
-    let regex = Regex::new(&config.regex)?;
+    let regex = Regex::with_syntax(&config.regex, config.syntax())?;
     if let Some(other) = &config.equiv {
         let language = language_of(&config, &regex)?;
-        return compare(&language, other, &mut out);
+        let other = Automaton::new(&compile(other, "REGEX2", config.syntax())?);
+        return compare(&language, &other, &mut out);
     }
     if let Some(limit) = config.examples {
         return list_examples(&language_of(&config, &regex)?, limit, &mut out);
@@ -397,7 +425,7 @@ fn run(config: Config) -> MyResult<i32> {
     }
     if config.to_regex {
         let language = language_of(&config, &regex)?;
-        return match to_regex::to_regex(&language) {
+        return match to_regex::to_regex(&language, config.syntax()) {
             Ok(text) => {
                 writeln!(out, "{}", text)?;
                 Ok(EXIT_OK)
@@ -408,7 +436,7 @@ fn run(config: Config) -> MyResult<i32> {
             Err(ToRegexError::OtherCharacters) => Err("The language contains characters that \
                  none of the regexes mention (e.g. from --not). Writing them out would need \
                  a union of up to 128 characters, control characters included, so \
-                 --to-regex does not do it."
+                 --to-regex does not do it. With -E it can: [^...] writes them."
                 .into()),
             Err(ToRegexError::TooLong) => Err(format!(
                 "The regex would be longer than {} characters: state elimination can \
@@ -447,7 +475,7 @@ fn run(config: Config) -> MyResult<i32> {
                         .into(),
                 )
             }
-            "nfa" => (graph::nfa_graph(&config.regex)?, "NFA"),
+            "nfa" => (graph::nfa_graph(&config.regex, config.syntax())?, "NFA"),
             "dfa" => (graph::dfa_graph(&language_of(&config, &regex)?), "DFA"),
             _ => (
                 graph::dfa_graph(&language_of(&config, &regex)?.minimized()),
@@ -493,7 +521,7 @@ fn run(config: Config) -> MyResult<i32> {
 }
 
 /// Compiles a regex given to an option; errors name the option
-fn compile(text: &str, option: &str) -> MyResult<Regex> {
+fn compile(text: &str, option: &str, syntax: Syntax) -> MyResult<Regex> {
     if !text.is_ascii() {
         return Err(format!(
             "{}: Regular expression must contain valid ASCII characters only.",
@@ -501,7 +529,7 @@ fn compile(text: &str, option: &str) -> MyResult<Regex> {
         )
         .into());
     }
-    Ok(Regex::new(text).map_err(|err| format!("{}: {}", option, err))?)
+    Ok(Regex::with_syntax(text, syntax).map_err(|err| format!("{}: {}", option, err))?)
 }
 
 /// The language the options describe, as a complete DFA: REGEX
@@ -512,11 +540,11 @@ fn language_of(config: &Config, regex: &Regex) -> MyResult<Automaton> {
         language = language.complement();
     }
     for other in &config.and {
-        let other = Automaton::new(&compile(other, "--and")?);
+        let other = Automaton::new(&compile(other, "--and", config.syntax())?);
         language = language.product(&other, Combine::And);
     }
     for other in &config.minus {
-        let other = Automaton::new(&compile(other, "--minus")?);
+        let other = Automaton::new(&compile(other, "--minus", config.syntax())?);
         language = language.product(&other, Combine::Minus);
     }
     Ok(language)
@@ -544,7 +572,7 @@ fn check_empty(language: &Automaton, out: &mut impl Write) -> MyResult<i32> {
 fn print_stats(config: &Config, dfa: &Automaton, out: &mut impl Write) -> MyResult<i32> {
     let minimal = dfa.minimized();
     if !config.combined() {
-        let nfa_states = graph::nfa_graph(&config.regex)?.states;
+        let nfa_states = graph::nfa_graph(&config.regex, config.syntax())?.states;
         writeln!(out, "NFA:          {}", nfa_states)?;
     }
     writeln!(
@@ -584,12 +612,11 @@ fn list_examples(language: &Automaton, limit: usize, out: &mut impl Write) -> My
     }
 }
 
-/// --equiv: compares `language` with the language of `other`. Prints
-/// EQUIVALENT (exit status 0), or NOT EQUIVALENT and the shortest string
-/// that only one of them accepts (exit status 1)
-fn compare(language: &Automaton, other: &str, out: &mut impl Write) -> MyResult<i32> {
-    let other = Automaton::new(&compile(other, "REGEX2")?);
-    match language::shortest_difference(language, &other) {
+/// --equiv: compares `language` with `other`, the language of REGEX2.
+/// Prints EQUIVALENT (exit status 0), or NOT EQUIVALENT and the shortest
+/// string that only one of them accepts (exit status 1)
+fn compare(language: &Automaton, other: &Automaton, out: &mut impl Write) -> MyResult<i32> {
+    match language::shortest_difference(language, other) {
         None => {
             writeln!(out, "EQUIVALENT")?;
             Ok(EXIT_OK)
@@ -810,6 +837,7 @@ mod tests {
             count: None,
             to_regex: false,
             filter: false,
+            extended: false,
         }
     }
 
