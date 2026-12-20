@@ -79,7 +79,7 @@ row, or Ctrl-D, end the program. Strings can also be piped in, one per line.
 
 ```sh
 cargo test             # unit tests and end-to-end tests of the binary
-./gen_coverage.sh      # HTML coverage report in coverage/ (needs grcov)
+./gen_coverage.sh      # HTML coverage report in coverage/ (needs grcov and llvm-tools)
 ```
 
 ## Documentation
